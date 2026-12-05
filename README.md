@@ -84,8 +84,8 @@ git pull
 bash run.sh
 ```
 
-`run.sh` installs [Peekaboo](https://peekaboo.sh) with `brew install openclaw/tap/peekaboo` if it is missing
-(macOS 15 or later; Homebrew needed). Jarvis then reads any app's UI (`ui_see`) and acts on it by visible
+`run.sh` installs [Peekaboo](https://peekaboo.sh) if it is missing: first the official release binary (no Homebrew or Command Line Tools needed, goes to `~/.jarvis/peekaboo`, macOS 15+), then brew or npm as fallbacks. Every Peekaboo call prints a `[peekaboo] ...` line in the terminal
+(macOS 15 or later). Jarvis then reads any app's UI (`ui_see`) and acts on it by visible
 text or element id: `ui_click`, `ui_type`, `ui_paste`, `ui_set_value`, `ui_press`, `ui_menu` (e.g.
 File > New Note), `ui_scroll`, `ui_window`, `ui_app`, `ui_screenshot`, and `ui_run` for any other peekaboo
 command. These replace guessing coordinates. The older tools stay as fallback. Try: "open Notes and make a
