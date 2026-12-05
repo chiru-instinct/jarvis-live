@@ -12,13 +12,15 @@ bash run.sh
 
 First run creates a venv, installs deps, and asks for your Gemini API key
 (free at https://aistudio.google.com/apikey). The key is saved to a git-ignored `.env`.
-Allow microphone access for Terminal when macOS asks. Use headphones to avoid echo.
+Allow microphone access for Terminal when macOS asks. With speakers the mic is muted while Jarvis talks (so it can't hear itself). With
+headphones (auto-detected, or `JARVIS_HEADPHONES=1`) you can interrupt it mid-sentence.
 
 ## Options (env vars)
 
 - `JARVIS_MODEL` default `gemini-4-live`. Live model names change, check
   https://ai.google.dev/gemini-api/docs/live-api/capabilities and override if needed.
 - `JARVIS_VOICE` default `Kore`.
+- `JARVIS_HEADPHONES` `1` full duplex (interruptible), `0` mute mic while speaking. Default: auto-detect.
 
 ## Roadmap
 
