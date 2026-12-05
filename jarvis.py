@@ -5,8 +5,8 @@ With speakers, the mic is muted while Jarvis talks (no echo loop). With headphon
 it stays open so you can interrupt. Force with JARVIS_HEADPHONES=1 or 0.
 
 Vision (step 2): ~1 frame per second of your screen or a camera goes to Gemini.
-Start with:  bash run.sh --vision screen   (or camera, or off)
-Or just say "look at my screen" / "use the camera" / "stop looking".
+Vision starts OFF. Say "can you see my screen?", "see my cam feed" or "stop looking"
+to switch it. Optional: start with it on using bash run.sh --vision screen (or camera).
 """
 import argparse
 import asyncio
@@ -47,9 +47,14 @@ def build_system() -> str:
     can = (
         "You can: talk in real time (the user can interrupt when on headphones); answer questions "
         "from your general knowledge, which may be out of date; and see the user's Mac screen or a "
-        "camera when vision is on. Use the set_vision tool to switch vision when the user asks, with "
-        "source 'screen', 'camera' or 'off'. While vision is on you get about one still frame per "
-        "second, so describe motion only if you can see it across frames."
+        "camera when vision is on. While vision is on you get about one still frame per "
+        "second, so describe motion only if you can see it across frames. "
+        "Vision starts OFF. The moment the user asks you to see or look at their screen or camera "
+        "feed (phrases like 'can you see my screen?', 'look at my screen', 'see my cam feed', 'use "
+        "the camera'), treat it as a command: call the set_vision tool with the matching source "
+        "first, then confirm in a few words. When they say 'stop looking' or ask to turn vision "
+        "off, call set_vision with source 'off'. Never answer that you cannot see when you could "
+        "turn vision on instead."
     )
     if SEARCH:
         can += " You can also look things up on the web with Google Search."
@@ -61,8 +66,7 @@ def build_system() -> str:
         cannot += "You cannot browse the internet or fetch live data like ratings, news or prices. "
     cannot += (
         "If asked for something you cannot do, say so in one short sentence and offer what you can do "
-        "instead. Never pretend to have done something. If vision is off and the user asks about their "
-        "screen or surroundings, offer to turn it on. You run on Google's Gemini Live API; you do not "
+        "instead. Never pretend to have done something. You run on Google's Gemini Live API; you do not "
         "know your exact model version, so say that instead of guessing."
     )
     return (
@@ -149,8 +153,12 @@ def list_cameras():
 VISION_TOOL = types.Tool(function_declarations=[
     types.FunctionDeclaration(
         name="set_vision",
-        description="Turn on or off Jarvis's vision. Call when the user asks you to look at their "
-                    "screen, use the camera or webcam, or stop looking.",
+        description="Turn Jarvis's vision on, switch it between the screen and the camera, or turn "
+                    "it off. ALWAYS call this when the user asks you to see, look at or watch their "
+                    "screen or their camera/webcam feed, including questions like 'can you see my "
+                    "screen?' or 'can you see my cam feed?'. Also call it with 'off' when they say "
+                    "stop looking or turn vision off. source 'screen' = their Mac display, "
+                    "'camera' = a webcam or camera feed, 'off' = stop watching.",
         parameters=types.Schema(
             type="OBJECT",
             properties={"source": types.Schema(type="STRING", enum=["screen", "camera", "off"])},
