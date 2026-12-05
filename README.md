@@ -19,11 +19,15 @@ headphones (auto-detected, or `JARVIS_HEADPHONES=1`) you can interrupt it mid-se
 
 ```bash
 git pull
-bash run.sh --vision screen    # or: --vision camera, --vision off (default)
+bash run.sh
 ```
 
-You can also switch by voice while it runs: "look at my screen", "use the camera", "stop looking".
-About 1 frame per second is sent (`JARVIS_FPS`). `[vision: screen]` prints when it switches.
+Vision starts OFF. Turn it on or switch by voice: "can you see my screen?", "look at my screen",
+"see my cam feed", "use the camera", and "stop looking" to turn it off. `[vision: screen]` prints
+when it switches. About 1 frame per second is sent (`JARVIS_FPS`).
+
+Prefer a flag? `bash run.sh --vision screen` (or `camera`, or `off`) sets where it starts, and
+`JARVIS_VISION` works too. Voice switching always works either way.
 
 macOS permissions (System Settings > Privacy & Security):
 - Screen & System Audio Recording: turn on for Terminal (or iTerm/VS Code, whichever runs this). Quit and reopen Terminal after enabling. Without it the capture shows only your wallpaper.
