@@ -41,35 +41,41 @@ Only the main display is captured. Frames go to Google's Gemini API, so close pr
 Optional: `JARVIS_SEARCH=1` turns on Google Search
 grounding for live facts (untested with the Live model, turn it off if the connection fails).
 
-## Action mode (step 3)
+## Action mode (steps 3 and 4)
 
 ```bash
 git pull
 bash run.sh
 ```
 
-Actions are on by default (`JARVIS_ACTIONS=0` turns them off). Just ask: "open Spotify", "open youtube.com",
-"make a folder called Random in Developer", "what's in my Downloads", "add a reminder to call mom at 6",
-"type hello", "press command T", "click the search box" (turn on screen vision first so it can see where to click).
+Actions are on by default (`JARVIS_ACTIONS=0` turns them off). Jarvis just does what you ask, with no
+confirmation prompts. Try: "open Spotify", "make a note called Ideas with buy milk", "add eggs to my
+Groceries note", "read my Ideas note", "find notes about interview", "open youtube.com in Brave",
+"read this page", "click Sign in", "take a screenshot", "volume 30", "notify me done", "switch to Safari",
+"scroll down" (page down).
 
-Tools: open apps/URLs/files, run shell commands (zsh), run AppleScript (Calendar, Reminders, Notes, Messages,
-Music, Finder, Safari), type text, press keys, click on the screen, read/list/write files.
+Tools: open apps/URLs/files, shell (zsh), AppleScript, type, press keys, click, mouse move and drag,
+list/switch/quit apps, Apple Notes (create, append, read, find, list), Brave (open, tabs, switch, close tab,
+read page, click by text, type into fields, run JavaScript), screenshots (saved to Desktop), volume,
+notifications, read/list/write files.
 
 Safety:
-- Risky things are held and Jarvis asks "I'm about to ... Say yes to confirm." That covers rm/mv/sudo/kill,
-  git push, installs, curl uploads, ssh/scp, mail, AppleScript that sends/deletes/quits, quitting apps,
-  overwriting a file or writing outside your home folder, and clicking Send/Buy/Pay/Post/Delete.
-- The program checks your spoken answer itself. The model cannot confirm on its own. A "no", "wait" or
-  silence cancels it. Confirmations expire after 90 seconds.
 - Stop: say "stop", or press Enter in the terminal (works even while Jarvis is talking). It kills the
-  running command and drops anything pending.
-- The risk check is a pattern filter, not a sandbox. Do not run Jarvis on a Mac you would not trust it with.
+  running command.
+- Want the old safety net back? `JARVIS_CONFIRM=1 bash run.sh` holds risky things (rm/mv/sudo, git push,
+  installs, sends, deletes, quitting apps, overwriting files) until you say yes. The program checks your
+  spoken answer itself.
+- Do not run Jarvis on a Mac you would not trust it with.
+
+Brave: one-time setting, in Brave open View > Developer > Allow JavaScript from Apple Events. Without it,
+reading, clicking and typing in pages fail (opening and tabs still work). Use another Chromium browser with
+`JARVIS_BROWSER="Google Chrome"`.
 
 macOS permissions (System Settings > Privacy & Security), for whichever app runs it (Terminal):
-- Accessibility: ON. Needed to type, press keys and click.
-- Automation: allow Terminal to control System Events, Finder and any app Jarvis drives. macOS asks the first
-  time; if you said no, turn it on here.
-- Screen & System Audio Recording (for vision) and Microphone, as above.
+- Accessibility: ON, for typing, keys, clicks and mouse.
+- Automation: allow Terminal to control System Events, Notes, Brave and Finder. macOS asks the first time;
+  if you said no, turn it on here.
+- Screen & System Audio Recording (vision and screenshots) and Microphone.
 
 ## Options (env vars)
 
@@ -77,11 +83,14 @@ macOS permissions (System Settings > Privacy & Security), for whichever app runs
   https://ai.google.dev/gemini-api/docs/live-api/capabilities and override if needed.
 - `JARVIS_VOICE` default `Kore`.
 - `JARVIS_ACTIONS` `0` turns action mode off.
+- `JARVIS_CONFIRM` `1` asks for a spoken yes before risky actions (default off).
+- `JARVIS_BROWSER` default `Brave Browser`.
 - `JARVIS_HEADPHONES` `1` full duplex (interruptible), `0` mute mic while speaking. Default: auto-detect.
 
 ## Roadmap
 
 1. Voice (this repo)
 2. Vision: screen share and webcam frames at about 1 fps (done)
-3. Actions: open apps, run commands, type and click, spoken confirmation for risky ones (done)
-4. iPhone: Shortcuts and phone camera streamed to the Mac
+3. Actions: open apps, run commands, type and click (done)
+4. More control: Notes, Brave, screenshots, volume, notifications, mouse (done)
+5. iPhone: Shortcuts and phone camera streamed to the Mac
