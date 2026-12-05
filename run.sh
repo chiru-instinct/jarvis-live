@@ -12,4 +12,4 @@ if [ -z "$GEMINI_API_KEY" ]; then
   echo "GEMINI_API_KEY=$GEMINI_API_KEY" > .env
 fi
 export GEMINI_API_KEY
-exec python jarvis.py
+exec python jarvis.py "$@"
