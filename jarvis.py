@@ -75,8 +75,9 @@ def build_system() -> str:
             "window (buttons, fields, menus, dialogs, lists, Notes editing beyond create/append, Settings, "
             "Finder, Safari, Mail) use the Peekaboo ui_ tools: ui_see to read what is on screen, then "
             "ui_click by visible text, ui_type or ui_paste, ui_press, ui_menu, ui_scroll, ui_window, ui_app; "
-            "see again after each step to check it worked. Use ui_run for other peekaboo commands. Fall "
-            "back to the older tools if a ui_ tool errors twice. Prefer the specific "
+            "see again after each step to check it worked. Use ui_run for other peekaboo commands. Do NOT "
+            "use the coordinate click tool when ui_ tools work: always ui_see then ui_click by text or id. Fall "
+            "back to the older tools only if a ui_ tool errors twice. Prefer the specific "
             "tools: notes_create, notes_append, notes_read, notes_find and notes_list for Apple Notes "
             "(never script Notes yourself and never click around in it); browser_open, browser_tabs, "
             "browser_switch, browser_close_tab, browser_read, browser_click, browser_type and "
@@ -134,7 +135,7 @@ class Vision:
         import mss
         from PIL import Image
 
-        with mss.mss() as sct:
+        with (getattr(mss, "MSS", None) or mss.mss)() as sct:
             shot = sct.grab(sct.monitors[1])  # main display
             img = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
         return self._encode(img)
@@ -549,6 +550,8 @@ class Actions:
         return self._run(argv, 15)
 
     def click(self, x: float, y: float, button: str = "left", double: bool = False):
+        if self._pk_available():
+            print("[peekaboo] Peekaboo is installed: prefer ui_see + ui_click over coordinate click")
         try:
             x, y = float(x), float(y)
         except Exception:
@@ -799,12 +802,20 @@ class Actions:
 
     # ---- Peekaboo (https://peekaboo.sh): accessibility-tree UI automation. Preferred for UI work.
     # Needs: brew install openclaw/tap/peekaboo, Screen Recording + Accessibility for Terminal.
+    @staticmethod
+    def _pk_available():
+        return bool(shutil.which("peekaboo") or any(os.path.exists(c) for c in (
+            os.path.expanduser("~/.jarvis/peekaboo/peekaboo"), "/opt/homebrew/bin/peekaboo", "/usr/local/bin/peekaboo")))
+
     def _pk(self, args, timeout=30):
         exe = shutil.which("peekaboo") or next(
-            (c for c in ("/opt/homebrew/bin/peekaboo", "/usr/local/bin/peekaboo") if os.path.exists(c)), None)
+            (c for c in (os.path.expanduser("~/.jarvis/peekaboo/peekaboo"), "/opt/homebrew/bin/peekaboo",
+                         "/usr/local/bin/peekaboo") if os.path.exists(c)), None)
         if not exe:
-            return {"error": "Peekaboo is not installed. Run in Terminal: brew install openclaw/tap/peekaboo "
-                    "(needs macOS 15+). Meanwhile use the older click/type_text/press_keys tools."}
+            print("[peekaboo] NOT INSTALLED, falling back to older tools. Run: bash run.sh")
+            return {"error": "Peekaboo is not installed (needs macOS 15+). Tell the user to run bash run.sh "
+                    "again. Meanwhile use the older click/type_text/press_keys tools."}
+        print("[peekaboo] " + " ".join(str(a) for a in args if a not in (None, ""))[:200])
         return self._run([exe] + [str(a) for a in args if a not in (None, "")], timeout)
 
     @staticmethod
