@@ -21,6 +21,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -70,7 +71,12 @@ def build_system() -> str:
     if ACTIONS_ON:
         can += (
             "ACTIONS: you control the user's MacBook with tools and just do tasks right away, no "
-            "asking permission, then report the result in one short sentence. Prefer the specific "
+            "asking permission, then report the result in one short sentence. For ANY work inside an app's "
+            "window (buttons, fields, menus, dialogs, lists, Notes editing beyond create/append, Settings, "
+            "Finder, Safari, Mail) use the Peekaboo ui_ tools: ui_see to read what is on screen, then "
+            "ui_click by visible text, ui_type or ui_paste, ui_press, ui_menu, ui_scroll, ui_window, ui_app; "
+            "see again after each step to check it worked. Use ui_run for other peekaboo commands. Fall "
+            "back to the older tools if a ui_ tool errors twice. Prefer the specific "
             "tools: notes_create, notes_append, notes_read, notes_find and notes_list for Apple Notes "
             "(never script Notes yourself and never click around in it); browser_open, browser_tabs, "
             "browser_switch, browser_close_tab, browser_read, browser_click, browser_type and "
@@ -791,6 +797,154 @@ class Actions:
         self.pending = None
         return {"status": "cancelled"}
 
+    # ---- Peekaboo (https://peekaboo.sh): accessibility-tree UI automation. Preferred for UI work.
+    # Needs: brew install openclaw/tap/peekaboo, Screen Recording + Accessibility for Terminal.
+    def _pk(self, args, timeout=30):
+        exe = shutil.which("peekaboo") or next(
+            (c for c in ("/opt/homebrew/bin/peekaboo", "/usr/local/bin/peekaboo") if os.path.exists(c)), None)
+        if not exe:
+            return {"error": "Peekaboo is not installed. Run in Terminal: brew install openclaw/tap/peekaboo "
+                    "(needs macOS 15+). Meanwhile use the older click/type_text/press_keys tools."}
+        return self._run([exe] + [str(a) for a in args if a not in (None, "")], timeout)
+
+    @staticmethod
+    def _target(app=None, window_title=None):
+        a = []
+        if app:
+            a += ["--app", app]
+        if window_title:
+            a += ["--window-title", window_title]
+        return a
+
+    def ui_see(self, app: str = "", window_title: str = ""):
+        res = self._pk(["see", "--json"] + self._target(app, window_title), 45)
+        out = res.get("output") if isinstance(res, dict) else None
+        if out:
+            try:
+                data = json.loads(out)
+                items, seen = [], set()
+
+                def walk(o):
+                    if isinstance(o, dict):
+                        eid = o.get("id") or o.get("element_id")
+                        if eid and eid not in seen and any(k in o for k in ("role", "label", "title", "description", "value")):
+                            seen.add(eid)
+                            items.append({k: o[k] for k in ("id", "element_id", "role", "label", "title", "value", "description")
+                                          if o.get(k) not in (None, "")})
+                        for v in o.values():
+                            walk(v)
+                    elif isinstance(o, list):
+                        for v in o:
+                            walk(v)
+                walk(data)
+                snap = None
+                m = re.search(r"ps1_[0-9a-f]{32}", out)
+                if m:
+                    snap = m.group(0)
+                if items:
+                    return {"status": "ok", "snapshot": snap, "elements": _clip(json.dumps(items, ensure_ascii=False)),
+                            "note": "click or set by element id or by its visible label"}
+            except Exception:
+                pass
+        return res
+
+    def ui_click(self, query: str = "", element: str = "", app: str = "", window_title: str = "",
+                 double: bool = False, right: bool = False):
+        a = ["click"]
+        if element:
+            a += ["--on", element]
+        elif query:
+            a += [query]
+        else:
+            return {"error": "give a query (visible text) or an element id from ui_see"}
+        a += self._target(app, window_title)
+        if double:
+            a.append("--double")
+        if right:
+            a.append("--right")
+        res = self._pk(a + ["--foreground"], 30)
+        if "error" in res and "foreground" in (res.get("output") or "").lower():
+            res = self._pk(a, 30)
+        return res
+
+    def ui_type(self, text: str, app: str = "", window_title: str = "", clear: bool = False, enter: bool = False):
+        a = ["type", (text or "") + ("\n" if enter else "")] + self._target(app, window_title)
+        if clear:
+            a.append("--clear")
+        return self._pk(a + ["--foreground"], 30)
+
+    def ui_set_value(self, value: str, element: str, app: str = ""):
+        return self._pk(["set-value", value, "--on", element] + self._target(app), 30)
+
+    def ui_paste(self, text: str, app: str = ""):
+        return self._pk(["paste", text] + self._target(app) + ["--foreground"], 30)
+
+    def ui_press(self, keys: str, app: str = "", count: int = 1):
+        a = ["press"] + (keys or "").split()
+        a += self._target(app)
+        if int(count or 1) > 1:
+            a += ["--count", int(count)]
+        return self._pk(a + ["--foreground"], 30)
+
+    def ui_menu(self, path: str = "", app: str = "", list_only: bool = False):
+        if list_only or not path:
+            return self._pk(["menu", "list"] + self._target(app), 30)
+        return self._pk(["menu", "click", "--path", path] + self._target(app), 30)
+
+    def ui_scroll(self, direction: str, amount: int = 5, app: str = "", element: str = ""):
+        a = ["scroll", "--direction", direction, "--amount", int(amount or 5)] + self._target(app)
+        if element:
+            a += ["--on", element]
+        else:
+            a.append("--foreground")
+        return self._pk(a, 30)
+
+    def ui_window(self, action: str, app: str = "", x: int = None, y: int = None, width: int = None,
+                  height: int = None):
+        action = (action or "").strip()
+        if action == "list":
+            return self._pk(["window", "list"] + self._target(app), 30)
+        a = ["window", action] + self._target(app)
+        if action == "move" and x is not None and y is not None:
+            a += ["-x", int(x), "-y", int(y)]
+        if action == "resize" and width is not None and height is not None:
+            a += ["-w", int(width), "--height", int(height)]
+        if action == "set-bounds":
+            a += ["--x", int(x or 0), "--y", int(y or 0), "--width", int(width or 800), "--height", int(height or 600)]
+        if action == "focus":
+            a.append("--foreground")
+        return self._pk(a, 30)
+
+    def ui_app(self, action: str, name: str = ""):
+        action = (action or "").strip()
+        if action == "list":
+            return self._pk(["app", "list"], 30)
+        a = ["app", action]
+        if name:
+            a.append(name)
+        if action in ("launch", "switch", "focus", "relaunch"):
+            a.append("--foreground")
+        if action == "launch":
+            a.append("--wait-ready")
+        return self._pk(a, 45)
+
+    def ui_screenshot(self, path: str = "", app: str = ""):
+        path = _path(path) if path else os.path.join(HOME, "Desktop", f"jarvis-{int(time.time())}.png")
+        res = self._pk(["see", "--no-elements", "--path", path] + (self._target(app) if app else ["--mode", "screen"]), 45)
+        if isinstance(res, dict) and "error" not in res:
+            return {"status": "ok", "saved": path}
+        return res
+
+    def ui_run(self, args: str):
+        """Escape hatch: any other peekaboo subcommand, e.g. 'dialog list' or 'space list'."""
+        try:
+            parts = shlex.split(args or "")
+        except ValueError as e:
+            return {"error": str(e)}
+        if not parts:
+            return {"error": "empty"}
+        return self._pk(parts, 45)
+
     def stop_all(self):
         self.stopped = True
         self.pending = None
@@ -868,6 +1022,41 @@ ACTION_TOOL = types.Tool(function_declarations=[
     _fn("switch_app", "Bring an app to the front (launches it if needed).",
         {"name": types.Schema(type=S)}, ["name"]),
     _fn("quit_app", "Quit an app.", {"name": types.Schema(type=S)}, ["name"]),
+    _fn("ui_see", "PEEKABOO: read the UI of an app (or the front window) as a list of elements with ids, roles and "
+        "labels. Use before clicking or typing in any app. Reliable, prefer over coordinate clicks.",
+        {"app": types.Schema(type=S), "window_title": types.Schema(type=S)}),
+    _fn("ui_click", "PEEKABOO: click a button, field, link, tab, checkbox or row by its visible text (query) or an "
+        "element id from ui_see. Much more reliable than click with x,y.",
+        {"query": types.Schema(type=S), "element": types.Schema(type=S), "app": types.Schema(type=S),
+         "window_title": types.Schema(type=S), "double": types.Schema(type=B), "right": types.Schema(type=B)}),
+    _fn("ui_type", "PEEKABOO: type text into the focused field of an app (click the field first with ui_click). "
+        "clear replaces existing text, enter presses Return after.",
+        {"text": types.Schema(type=S), "app": types.Schema(type=S), "clear": types.Schema(type=B),
+         "enter": types.Schema(type=B)}, ["text"]),
+    _fn("ui_set_value", "PEEKABOO: set a text field's value directly by element id from ui_see.",
+        {"value": types.Schema(type=S), "element": types.Schema(type=S), "app": types.Schema(type=S)},
+        ["value", "element"]),
+    _fn("ui_paste", "PEEKABOO: paste text through the clipboard into an app. Best for long or multi-line text.",
+        {"text": types.Schema(type=S), "app": types.Schema(type=S)}, ["text"]),
+    _fn("ui_press", "PEEKABOO: press keys, e.g. 'return', 'tab', 'cmd+n', 'cmd+shift+4', 'down down return'.",
+        {"keys": types.Schema(type=S), "app": types.Schema(type=S), "count": types.Schema(type=N)}, ["keys"]),
+    _fn("ui_menu", "PEEKABOO: click a menu bar item by path like 'File > New Note', or list an app's menus.",
+        {"path": types.Schema(type=S), "app": types.Schema(type=S), "list_only": types.Schema(type=B)}),
+    _fn("ui_scroll", "PEEKABOO: scroll up, down, left or right in the front app, or in an element.",
+        {"direction": types.Schema(type=S, enum=["up", "down", "left", "right"]), "amount": types.Schema(type=N),
+         "app": types.Schema(type=S), "element": types.Schema(type=S)}, ["direction"]),
+    _fn("ui_window", "PEEKABOO: list, focus, move, resize, set-bounds, minimize, maximize, restore or close an app's window.",
+        {"action": types.Schema(type=S, enum=["list", "focus", "move", "resize", "set-bounds", "minimize",
+                                              "maximize", "restore", "close"]),
+         "app": types.Schema(type=S), "x": types.Schema(type=N), "y": types.Schema(type=N),
+         "width": types.Schema(type=N), "height": types.Schema(type=N)}, ["action"]),
+    _fn("ui_app", "PEEKABOO: launch, quit, hide, unhide, switch, focus or list apps.",
+        {"action": types.Schema(type=S, enum=["launch", "quit", "hide", "unhide", "switch", "focus", "list"]),
+         "name": types.Schema(type=S)}, ["action"]),
+    _fn("ui_screenshot", "PEEKABOO: save a screenshot of the screen or one app (default: Desktop).",
+        {"path": types.Schema(type=S), "app": types.Schema(type=S)}),
+    _fn("ui_run", "PEEKABOO escape hatch: run any other peekaboo subcommand and flags, e.g. 'dialog list', "
+        "'space list', 'menubar list', 'drag ...'.", {"args": types.Schema(type=S)}, ["args"]),
     _fn("read_file", "Read a text file.", {"path": types.Schema(type=S)}, ["path"]),
     _fn("list_dir", "List the files in a folder.", {"path": types.Schema(type=S)}, ["path"]),
     _fn("write_file", "Write or append text to a file. Replacing an existing file or writing outside the "
