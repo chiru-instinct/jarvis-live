@@ -1,6 +1,6 @@
 # jarvis-live
 
-A Jarvis built on the Gemini Live API: realtime, interruptible voice chat on your MacBook (step 1), live vision of your screen or a camera (step 2), and action mode (step 3): Jarvis does things on your Mac by voice.
+A Jarvis built on the Gemini Live API: realtime, interruptible voice chat on your MacBook (step 1), live vision of your screen or a camera (step 2), and action mode (steps 3 to 5): Jarvis does things on your Mac by voice.
 
 ## Run
 
@@ -77,6 +77,26 @@ macOS permissions (System Settings > Privacy & Security), for whichever app runs
   if you said no, turn it on here.
 - Screen & System Audio Recording (vision and screenshots) and Microphone.
 
+## Peekaboo UI control (step 5)
+
+```bash
+git pull
+bash run.sh
+```
+
+`run.sh` installs [Peekaboo](https://peekaboo.sh) with `brew install openclaw/tap/peekaboo` if it is missing
+(macOS 15 or later; Homebrew needed). Jarvis then reads any app's UI (`ui_see`) and acts on it by visible
+text or element id: `ui_click`, `ui_type`, `ui_paste`, `ui_set_value`, `ui_press`, `ui_menu` (e.g.
+File > New Note), `ui_scroll`, `ui_window`, `ui_app`, `ui_screenshot`, and `ui_run` for any other peekaboo
+command. These replace guessing coordinates. The older tools stay as fallback. Try: "open Notes and make a
+new note with my shopping list", "click the Sign in button in Safari", "what's on my screen in Finder?",
+"use the File menu in Pages to export a PDF".
+
+Permissions for Peekaboo (System Settings > Privacy & Security): Screen & System Audio Recording and
+Accessibility, for Terminal (reopen Terminal after enabling). No Automation permission is needed for
+Peekaboo. Check with `peekaboo permissions status`. Typing and key presses use the foreground, so do not
+touch the keyboard while Jarvis works.
+
 ## Options (env vars)
 
 - `JARVIS_MODEL` default `gemini-4-live`. Live model names change, check
@@ -93,4 +113,5 @@ macOS permissions (System Settings > Privacy & Security), for whichever app runs
 2. Vision: screen share and webcam frames at about 1 fps (done)
 3. Actions: open apps, run commands, type and click (done)
 4. More control: Notes, Brave, screenshots, volume, notifications, mouse (done)
-5. iPhone: Shortcuts and phone camera streamed to the Mac
+5. Peekaboo UI automation (done)
+6. iPhone: Shortcuts and phone camera streamed to the Mac
