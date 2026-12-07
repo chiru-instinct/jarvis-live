@@ -99,6 +99,15 @@ def build_system(mac_ok: bool = True) -> str:
             "quitting an app or moving a window; read_file, list_dir and write_file for files. "
             "If a tool returns an error, read it, fix the problem and try once more before telling "
             "the user. Never claim you did something unless the tool result says it worked. "
+            "VERIFY UI WORK: a click or keypress is not success. After each UI action read the "
+            "state_after_action in the result (or call get_app_state) and confirm the expected change "
+            "is really there, for example a stopwatch shows running time or a Stop button. If you "
+            "cannot see the change, try another way (look for the right tab, button or element index "
+            "in the tree) and say plainly what you could not confirm. Never use run_applescript to "
+            "click, press or toggle things inside an app window, and never say a UI task is done "
+            "unless you saw proof in the app state. If a control you need is not in the tree, switch to "
+            "the right tab or section first (for example Clock opens on World Clock, so click its "
+            "Stopwatch tab, then Start), and call get_app_state again. "
         )
         if CONFIRM:
             can += (
@@ -682,6 +691,16 @@ class Actions:
 # forwards the 9 UI tools to it. Screenshot images in its responses are dropped: Live API
 # function responses are text-only.
 MACCUA_DIR = os.environ.get("JARVIS_MACCUA", os.path.join(HOME, ".jarvis", "mac-cua"))
+MACCUA_ACTIONS = {"click", "type_text", "press_key", "set_value", "scroll", "drag",
+                  "perform_secondary_action"}
+MACCUA_MAX = 24000  # UI trees are big; the generic 4000 cut off buttons below the fold
+
+
+def _clip_ui(s: str) -> str:
+    s = s or ""
+    return s if len(s) <= MACCUA_MAX else s[:MACCUA_MAX] + f"\n...[cut, {len(s) - MACCUA_MAX} more chars]"
+
+
 MACCUA_TOOLS = {"list_apps", "get_app_state", "click", "type_text", "press_key", "set_value",
                 "scroll", "drag", "perform_secondary_action"}
 
@@ -706,25 +725,40 @@ class MacCua:
         await self._session.initialize()
         print(f"[mac-cua] MCP server running ({self.path})")
 
+    async def _raw(self, name: str, args: dict):
+        """One MCP call with a single server restart on failure. Returns (text, is_error)."""
+        try:
+            if self._session is None:
+                await self.start()
+            res = await self._session.call_tool(name, args)
+        except Exception as e:
+            print(f"[mac-cua] {name} failed ({e}); restarting server once")
+            await self.close()
+            try:
+                await self.start()
+                res = await self._session.call_tool(name, args)
+            except Exception as e2:
+                return f"mac-cua {name} failed: {e2}", True
+        text = "\n".join(b.text for b in res.content if getattr(b, "type", None) == "text" and b.text)
+        return text, bool(res.isError)
+
     async def call(self, name: str, args: dict) -> dict:
         async with self._lock:
-            try:
-                if self._session is None:
-                    await self.start()
-                res = await self._session.call_tool(name, args)
-            except Exception as e:
-                print(f"[mac-cua] {name} failed ({e}); restarting server once")
-                await self.close()
-                try:
-                    await self.start()
-                    res = await self._session.call_tool(name, args)
-                except Exception as e2:
-                    return {"error": f"mac-cua {name} failed: {e2}"}
-        text = "\n".join(b.text for b in res.content if getattr(b, "type", None) == "text" and b.text)
-        print(f"[mac-cua] {name} done")
-        if res.isError:
-            return {"error": text or f"mac-cua {name} returned an error"}
-        return {"status": "ok", "result": _clip(text) or "done"}
+            text, is_err = await self._raw(name, args)
+            print(f"[mac-cua] {name} done")
+            if is_err:
+                return {"error": _clip_ui(text) or f"mac-cua {name} returned an error"}
+            out = {"status": "ok", "result": _clip_ui(text) or "done"}
+            # After every action, re-read the app so the model sees the real outcome and can verify.
+            if name in MACCUA_ACTIONS and (args.get("app") or args.get("window_id") is not None):
+                await asyncio.sleep(0.7)
+                sargs = {k: args[k] for k in ("app", "window_id") if args.get(k) is not None}
+                after, aerr = await self._raw("get_app_state", sargs)
+                print("[mac-cua] auto get_app_state after " + name)
+                out["state_after_action"] = _clip_ui(after)
+                out["note"] = ("state_after_action is the fresh UI after your action. Check it shows the "
+                               "expected change before telling the user it worked.")
+            return out
 
     async def close(self):
         stack, self._stack, self._session = self._stack, None, None
