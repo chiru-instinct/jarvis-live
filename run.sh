@@ -6,28 +6,26 @@ command -v python3 >/dev/null || { echo "Install Python 3 first: brew install py
 [ -d .venv ] || python3 -m venv .venv
 . .venv/bin/activate
 pip install -q -r requirements.txt
-# Peekaboo (https://peekaboo.sh) powers reliable UI control. Optional; Jarvis falls back without it.
-if ! command -v peekaboo >/dev/null && [ ! -x "$HOME/.jarvis/peekaboo/peekaboo" ]; then
-  MACV=$(sw_vers -productVersion 2>/dev/null | cut -d. -f1)
-  if [ -n "$MACV" ] && [ "$MACV" -lt 15 ]; then
-    echo "[peekaboo] Needs macOS 15 or newer (you have $(sw_vers -productVersion)). Skipping; Jarvis uses the older tools."
-  else
-    echo "[peekaboo] Installing Peekaboo (no brew needed)..."
-    DEST="$HOME/.jarvis/peekaboo"; TMP=$(mktemp -d)
-    URL=$(curl -fsSL https://api.github.com/repos/openclaw/Peekaboo/releases/latest \
-      | python3 -c "import json,sys; print(next(a['browser_download_url'] for a in json.load(sys.stdin)['assets'] if a['name']=='peekaboo-macos-universal.tar.gz'))" 2>/dev/null)
-    [ -n "$URL" ] || URL="https://github.com/openclaw/Peekaboo/releases/download/v4.9.10/peekaboo-macos-universal.tar.gz"
-    if curl -fsSL "$URL" -o "$TMP/pk.tgz" && tar xzf "$TMP/pk.tgz" -C "$TMP" \
-       && mkdir -p "$DEST" && cp -R "$TMP"/peekaboo-macos-universal/. "$DEST"/ && chmod +x "$DEST/peekaboo"; then
-      xattr -dr com.apple.quarantine "$DEST" 2>/dev/null || true
-      echo "[peekaboo] Installed $("$DEST/peekaboo" --version 2>&1 | head -1) at $DEST"
-    else
-      echo "[peekaboo] Direct install failed. Trying brew, then npm..."
-      if command -v brew >/dev/null; then brew install openclaw/tap/peekaboo || true; fi
-      if ! command -v peekaboo >/dev/null && command -v npm >/dev/null; then npm i -g @steipete/peekaboo || true; fi
-      command -v peekaboo >/dev/null || echo "[peekaboo] Not installed; Jarvis uses the older tools."
-    fi
-    rm -rf "$TMP"
+# mac-cua (https://github.com/hyprcat/mac-cua) is the only Mac UI-control path (MCP server,
+# cloned to ~/.jarvis/mac-cua). It needs uv, which installs its own Python 3.13+ and deps.
+# Without it Jarvis still runs, just without the UI tools.
+MACCUA="${JARVIS_MACCUA:-$HOME/.jarvis/mac-cua}"
+if ! command -v uv >/dev/null; then
+  echo "[mac-cua] Installing uv..."
+  if command -v brew >/dev/null; then brew install uv || true; fi
+  if ! command -v uv >/dev/null; then curl -fsSL https://astral.sh/uv/install.sh | sh || true; fi
+  export PATH="$HOME/.local/bin:$PATH"
+fi
+if ! command -v uv >/dev/null; then
+  echo "[mac-cua] uv is missing; UI control tools will be off. Fix with: brew install uv"
+else
+  if [ ! -d "$MACCUA" ]; then
+    echo "[mac-cua] Cloning mac-cua (release branch) into $MACCUA ..."
+    git clone --depth 1 --branch release https://github.com/hyprcat/mac-cua.git "$MACCUA" || true
+  fi
+  if [ -d "$MACCUA" ] && [ ! -d "$MACCUA/.venv" ]; then
+    echo "[mac-cua] First-run setup (uv sync, a minute or two) ..."
+    (cd "$MACCUA" && uv sync) || echo "[mac-cua] uv sync failed; UI control tools will be off."
   fi
 fi
 if [ -z "$GEMINI_API_KEY" ] && [ -f .env ]; then set -a; . ./.env; set +a; fi
