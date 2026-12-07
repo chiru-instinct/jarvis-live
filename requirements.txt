@@ -4,3 +4,4 @@ numpy
 mss>=9.0.0
 pillow
 opencv-python-headless
+mcp>=1.12.0
