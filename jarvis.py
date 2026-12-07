@@ -7,8 +7,9 @@ it stays open so you can interrupt. Force with JARVIS_HEADPHONES=1 or 0.
 Vision (step 2): starts OFF. Say "can you see my screen?", "see my cam feed" or
 "stop looking" to switch it.
 
-Action mode (steps 3-4): Jarvis can open apps and links, run shell commands, run AppleScript,
-type, press keys, click, move and drag the mouse, switch apps, control Apple Notes, drive the
+Action mode (steps 3-5): Jarvis can open apps and links, run shell commands, run AppleScript,
+control any app's UI through mac-cua (read its accessibility tree, click, type, scroll, all in
+the background without touching the user's cursor or focus), control Apple Notes, drive the
 Brave browser (tabs, read, click, type), take screenshots, set volume, show notifications,
 and read/write files. No confirmation prompts by default; set JARVIS_CONFIRM=1 to hold risky
 actions until you say "yes". Say "stop" (or press Enter in the terminal) to cancel whatever is
@@ -16,11 +17,11 @@ running. Turn actions off with JARVIS_ACTIONS=0.
 """
 import argparse
 import asyncio
+import contextlib
 import io
 import json
 import os
 import re
-import shlex
 import shutil
 import signal
 import subprocess
@@ -59,7 +60,7 @@ def headphones_on() -> bool:
     return bool(HEADPHONE_RE.search(name))
 
 
-def build_system() -> str:
+def build_system(mac_ok: bool = True) -> str:
     can = (
         "You can: talk in real time; answer questions from your general knowledge, which may be "
         "out of date; see the user's Mac screen or a camera when vision is on; and, in action mode, "
@@ -71,23 +72,31 @@ def build_system() -> str:
     if ACTIONS_ON:
         can += (
             "ACTIONS: you control the user's MacBook with tools and just do tasks right away, no "
-            "asking permission, then report the result in one short sentence. For ANY work inside an app's "
-            "window (buttons, fields, menus, dialogs, lists, Notes editing beyond create/append, Settings, "
-            "Finder, Safari, Mail) use the Peekaboo ui_ tools: ui_see to read what is on screen, then "
-            "ui_click by visible text, ui_type or ui_paste, ui_press, ui_menu, ui_scroll, ui_window, ui_app; "
-            "see again after each step to check it worked. Use ui_run for other peekaboo commands. Do NOT "
-            "use the coordinate click tool when ui_ tools work: always ui_see then ui_click by text or id. Fall "
-            "back to the older tools only if a ui_ tool errors twice. Prefer the specific "
-            "tools: notes_create, notes_append, notes_read, notes_find and notes_list for Apple Notes "
-            "(never script Notes yourself and never click around in it); browser_open, browser_tabs, "
-            "browser_switch, browser_close_tab, browser_read, browser_click, browser_type and "
-            "browser_js for the Brave browser (read a page with browser_read, do not guess what is on "
-            "it); screenshot, set_volume, notify, mouse_move, mouse_drag, click, list_apps, "
-            "switch_app, quit_app, type_text and press_keys (e.g. pagedown to scroll); open_target "
-            "to open apps, links and files; run_shell for terminal commands; run_applescript for "
-            "other Mac apps (Calendar, Reminders, Messages, Music, Finder, Safari); read_file, "
-            "list_dir and write_file for files. For clicks on screen, give x and y as fractions 0 to "
-            "1 of the screen and turn vision to the screen first so you can see where things are. "
+            "asking permission, then report the result in one short sentence. "
+        )
+        if mac_ok:
+            can += (
+                "For ANY work inside an app's window (buttons, fields, menus, dialogs, lists, Settings, "
+                "Finder, Safari, Mail, Notes editing beyond create/append) use the mac-cua tools: "
+                "get_app_state to read the app's UI (an element list with indices and window_ids), then "
+                "click, type_text, set_value, press_key, scroll, drag or perform_secondary_action, passing "
+                "the app name or window_id and only element_index values from the LATEST get_app_state "
+                "(indices from older snapshots are invalid). Call get_app_state again after each step to "
+                "check it worked. Prefer click by element_index over x,y, and set_value over type_text in "
+                "text fields. press_key uses xdotool syntax: 'super+c' is Cmd+C, 'Return', 'Tab'. mac-cua "
+                "works in the background: it never moves the user's cursor or steals focus and launches "
+                "apps by name itself, so never ask the user to bring an app forward or stop typing, just "
+                "name the app or window_id. "
+            )
+        can += (
+            "Prefer the specific tools for everything that is not UI control: notes_create, notes_append, "
+            "notes_read, notes_find and notes_list for Apple Notes (never script Notes yourself and never "
+            "click around in it); browser_open, browser_tabs, browser_switch, browser_close_tab, "
+            "browser_read, browser_click, browser_type and browser_js for the Brave browser (read a page "
+            "with browser_read, do not guess what is on it); screenshot, set_volume, notify; open_target "
+            "to open apps, links and files; run_shell for terminal commands; run_applescript for other Mac "
+            "apps (Calendar, Reminders, Messages, Music) and for the few things mac-cua cannot do, like "
+            "quitting an app or moving a window; read_file, list_dir and write_file for files. "
             "If a tool returns an error, read it, fix the problem and try once more before telling "
             "the user. Never claim you did something unless the tool result says it worked. "
         )
@@ -211,64 +220,8 @@ RISKY_APPLESCRIPT = re.compile(
     r"|\bdo\s+shell\s+script\b|\bpurchase\b|\bbuy\b|\bsubmit\b|\bpost\b|\bcall\b|\bremove\b|\bmake new outgoing\b",
     re.I,
 )
-RISKY_KEYS = {"cmd+q", "cmd+delete", "cmd+shift+delete", "cmd+option+esc", "ctrl+cmd+q", "cmd+option+q"}
 YES_RE = re.compile(r"\b(yes|yeah|yep|yup|confirm|confirmed|go ahead|do it|proceed|sure|okay|ok|correct|affirmative)\b", re.I)
 NO_RE = re.compile(r"\b(no|nope|don'?t|do not|cancel|stop|wait|never mind|abort|negative)\b", re.I)
-KEYCODES = {"return": 36, "enter": 36, "tab": 48, "space": 49, "delete": 51, "backspace": 51, "escape": 53,
-            "esc": 53, "left": 123, "right": 124, "down": 125, "up": 126, "pagedown": 121, "pageup": 116,
-            "home": 115, "end": 119, "forwarddelete": 117}
-MODS = {"cmd": "command down", "command": "command down", "ctrl": "control down", "control": "control down",
-        "option": "option down", "alt": "option down", "shift": "shift down"}
-
-CLICK_JS = """
-ObjC.import('CoreGraphics'); ObjC.import('AppKit');
-function run(a) {
-  var f = $.NSScreen.screens.objectAtIndex(0).frame;
-  var p = {x: parseFloat(a[0]) * f.size.width, y: parseFloat(a[1]) * f.size.height};
-  var right = a[2] == 'right', n = a[3] == '2' ? 2 : 1;
-  var dn = right ? $.kCGEventRightMouseDown : $.kCGEventLeftMouseDown;
-  var up = right ? $.kCGEventRightMouseUp : $.kCGEventLeftMouseUp;
-  var btn = right ? $.kCGMouseButtonRight : $.kCGMouseButtonLeft;
-  $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, p, 0));
-  $.NSThread.sleepForTimeInterval(0.1);
-  for (var i = 1; i <= n; i++) {
-    var d = $.CGEventCreateMouseEvent(null, dn, p, btn);
-    $.CGEventSetIntegerValueField(d, $.kCGMouseEventClickState, i);
-    $.CGEventPost($.kCGHIDEventTap, d);
-    var u = $.CGEventCreateMouseEvent(null, up, p, btn);
-    $.CGEventSetIntegerValueField(u, $.kCGMouseEventClickState, i);
-    $.CGEventPost($.kCGHIDEventTap, u);
-  }
-  return 'clicked at ' + Math.round(p.x) + ',' + Math.round(p.y);
-}
-"""
-
-
-MOUSE_JS = """
-ObjC.import('CoreGraphics'); ObjC.import('AppKit');
-function pt(f, x, y) { return {x: parseFloat(x) * f.size.width, y: parseFloat(y) * f.size.height}; }
-function post(t, p, b) { $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, t, p, b)); }
-function run(a) {
-  var f = $.NSScreen.screens.objectAtIndex(0).frame;
-  if (a[0] == 'move') {
-    var p = pt(f, a[1], a[2]);
-    post($.kCGEventMouseMoved, p, 0);
-    return 'moved to ' + Math.round(p.x) + ',' + Math.round(p.y);
-  }
-  var s = pt(f, a[1], a[2]), e = pt(f, a[3], a[4]);
-  post($.kCGEventMouseMoved, s, 0);
-  $.NSThread.sleepForTimeInterval(0.15);
-  post($.kCGEventLeftMouseDown, s, $.kCGMouseButtonLeft);
-  $.NSThread.sleepForTimeInterval(0.1);
-  for (var i = 1; i <= 12; i++) {
-    var q = {x: s.x + (e.x - s.x) * i / 12, y: s.y + (e.y - s.y) * i / 12};
-    post($.kCGEventLeftMouseDragged, q, $.kCGMouseButtonLeft);
-    $.NSThread.sleepForTimeInterval(0.02);
-  }
-  post($.kCGEventLeftMouseUp, e, $.kCGMouseButtonLeft);
-  return 'dragged';
-}
-"""
 
 # Notes: html body comes in as argv. Folder/account agnostic (default account).
 NOTES_CREATE = """on run argv
@@ -521,97 +474,6 @@ class Actions:
         print("[applescript]")
         return self._run(argv, 30)
 
-    def type_text(self, text: str):
-        if not text:
-            return {"error": "empty text"}
-        print(f"[typing {len(text)} chars]")
-        return self._run(["osascript", "-e", "on run argv", "-e",
-                          'tell application "System Events" to keystroke (item 1 of argv)', "-e", "end run", text], 30)
-
-    def press_keys(self, keys: str):
-        parts = [p.strip().lower() for p in (keys or "").replace(" ", "").split("+") if p.strip()]
-        if not parts:
-            return {"error": "no keys"}
-        key, mods = parts[-1], [MODS[m] for m in parts[:-1] if m in MODS]
-        if any(m not in MODS for m in parts[:-1]):
-            return {"error": "modifiers must be cmd, ctrl, option or shift"}
-        using = f" using {{{', '.join(mods)}}}" if mods else ""
-        if key in KEYCODES:
-            body = f"key code {KEYCODES[key]}{using}"
-        elif len(key) == 1:
-            body = f'keystroke "{key}"{using}'
-        else:
-            return {"error": f"unknown key {key}"}
-        argv = ["osascript", "-e", f'tell application "System Events" to {body}']
-        norm = "+".join(parts)
-        if norm in RISKY_KEYS:
-            return self._park(f"I'm about to press {norm}.", lambda: self._run(argv, 15))
-        print(f"[keys: {norm}]")
-        return self._run(argv, 15)
-
-    def click(self, x: float, y: float, button: str = "left", double: bool = False):
-        if self._pk_available():
-            print("[peekaboo] Peekaboo is installed: prefer ui_see + ui_click over coordinate click")
-        try:
-            x, y = float(x), float(y)
-        except Exception:
-            return {"error": "x and y must be numbers between 0 and 1"}
-        if not (0 <= x <= 1 and 0 <= y <= 1):
-            return {"error": "x and y are fractions of the screen, between 0 and 1"}
-        print(f"[click {x:.3f},{y:.3f}]")
-        return self._run(["osascript", "-l", "JavaScript", "-e", CLICK_JS, str(x), str(y),
-                          "right" if button == "right" else "left", "2" if double else "1"], 15)
-
-    # ---- mouse
-    def mouse_move(self, x: float, y: float):
-        pt = self._frac(x, y)
-        if isinstance(pt, dict):
-            return pt
-        print(f"[mouse move {pt[0]:.3f},{pt[1]:.3f}]")
-        return self._run(["osascript", "-l", "JavaScript", "-e", MOUSE_JS, "move", str(pt[0]), str(pt[1])], 15)
-
-    def mouse_drag(self, x1: float, y1: float, x2: float, y2: float):
-        a, b = self._frac(x1, y1), self._frac(x2, y2)
-        for p in (a, b):
-            if isinstance(p, dict):
-                return p
-        print(f"[mouse drag {a} -> {b}]")
-        return self._run(["osascript", "-l", "JavaScript", "-e", MOUSE_JS, "drag",
-                          str(a[0]), str(a[1]), str(b[0]), str(b[1])], 20)
-
-    @staticmethod
-    def _frac(x, y):
-        try:
-            x, y = float(x), float(y)
-        except Exception:
-            return {"error": "x and y must be numbers between 0 and 1"}
-        if not (0 <= x <= 1 and 0 <= y <= 1):
-            return {"error": "x and y are fractions of the screen, between 0 and 1"}
-        return (x, y)
-
-    # ---- apps
-    def list_apps(self):
-        r = self._run(["osascript", "-e", 'tell application "System Events" to get name of (every process whose '
-                       'background only is false)'], 15)
-        front = self._run(["osascript", "-e", 'tell application "System Events" to get name of first process '
-                           'whose frontmost is true'], 15)
-        if r.get("status") == "ok":
-            r["frontmost"] = (front.get("output") or "").strip()
-        return r
-
-    def switch_app(self, name: str):
-        if not (name or "").strip():
-            return {"error": "empty app name"}
-        return self._run(["osascript", "-e", "on run argv", "-e", "tell application (item 1 of argv) to activate",
-                          "-e", "end run", name.strip()], 20)
-
-    def quit_app(self, name: str):
-        if not (name or "").strip():
-            return {"error": "empty app name"}
-        return self._park(f"I'm about to quit {name}.", lambda: self._run(
-            ["osascript", "-e", "on run argv", "-e", "tell application (item 1 of argv) to quit", "-e", "end run",
-             name.strip()], 20))
-
     # ---- screenshot, volume, notifications
     def screenshot(self, path: str = ""):
         p = _path(path) if path else os.path.join(HOME, "Desktop", time.strftime("Screenshot %Y-%m-%d at %H.%M.%S.png"))
@@ -800,162 +662,6 @@ class Actions:
         self.pending = None
         return {"status": "cancelled"}
 
-    # ---- Peekaboo (https://peekaboo.sh): accessibility-tree UI automation. Preferred for UI work.
-    # Needs: brew install openclaw/tap/peekaboo, Screen Recording + Accessibility for Terminal.
-    @staticmethod
-    def _pk_available():
-        return bool(shutil.which("peekaboo") or any(os.path.exists(c) for c in (
-            os.path.expanduser("~/.jarvis/peekaboo/peekaboo"), "/opt/homebrew/bin/peekaboo", "/usr/local/bin/peekaboo")))
-
-    def _pk(self, args, timeout=30):
-        exe = shutil.which("peekaboo") or next(
-            (c for c in (os.path.expanduser("~/.jarvis/peekaboo/peekaboo"), "/opt/homebrew/bin/peekaboo",
-                         "/usr/local/bin/peekaboo") if os.path.exists(c)), None)
-        if not exe:
-            print("[peekaboo] NOT INSTALLED, falling back to older tools. Run: bash run.sh")
-            return {"error": "Peekaboo is not installed (needs macOS 15+). Tell the user to run bash run.sh "
-                    "again. Meanwhile use the older click/type_text/press_keys tools."}
-        print("[peekaboo] " + " ".join(str(a) for a in args if a not in (None, ""))[:200])
-        return self._run([exe] + [str(a) for a in args if a not in (None, "")], timeout)
-
-    @staticmethod
-    def _target(app=None, window_title=None):
-        a = []
-        if app:
-            a += ["--app", app]
-        if window_title:
-            a += ["--window-title", window_title]
-        return a
-
-    def ui_see(self, app: str = "", window_title: str = ""):
-        res = self._pk(["see", "--json"] + self._target(app, window_title), 45)
-        out = res.get("output") if isinstance(res, dict) else None
-        if out:
-            try:
-                data = json.loads(out)
-                items, seen = [], set()
-
-                def walk(o):
-                    if isinstance(o, dict):
-                        eid = o.get("id") or o.get("element_id")
-                        if eid and eid not in seen and any(k in o for k in ("role", "label", "title", "description", "value")):
-                            seen.add(eid)
-                            items.append({k: o[k] for k in ("id", "element_id", "role", "label", "title", "value", "description")
-                                          if o.get(k) not in (None, "")})
-                        for v in o.values():
-                            walk(v)
-                    elif isinstance(o, list):
-                        for v in o:
-                            walk(v)
-                walk(data)
-                snap = None
-                m = re.search(r"ps1_[0-9a-f]{32}", out)
-                if m:
-                    snap = m.group(0)
-                if items:
-                    return {"status": "ok", "snapshot": snap, "elements": _clip(json.dumps(items, ensure_ascii=False)),
-                            "note": "click or set by element id or by its visible label"}
-            except Exception:
-                pass
-        return res
-
-    def ui_click(self, query: str = "", element: str = "", app: str = "", window_title: str = "",
-                 double: bool = False, right: bool = False):
-        a = ["click"]
-        if element:
-            a += ["--on", element]
-        elif query:
-            a += [query]
-        else:
-            return {"error": "give a query (visible text) or an element id from ui_see"}
-        a += self._target(app, window_title)
-        if double:
-            a.append("--double")
-        if right:
-            a.append("--right")
-        res = self._pk(a + ["--foreground"], 30)
-        if "error" in res and "foreground" in (res.get("output") or "").lower():
-            res = self._pk(a, 30)
-        return res
-
-    def ui_type(self, text: str, app: str = "", window_title: str = "", clear: bool = False, enter: bool = False):
-        a = ["type", (text or "") + ("\n" if enter else "")] + self._target(app, window_title)
-        if clear:
-            a.append("--clear")
-        return self._pk(a + ["--foreground"], 30)
-
-    def ui_set_value(self, value: str, element: str, app: str = ""):
-        return self._pk(["set-value", value, "--on", element] + self._target(app), 30)
-
-    def ui_paste(self, text: str, app: str = ""):
-        return self._pk(["paste", text] + self._target(app) + ["--foreground"], 30)
-
-    def ui_press(self, keys: str, app: str = "", count: int = 1):
-        a = ["press"] + (keys or "").split()
-        a += self._target(app)
-        if int(count or 1) > 1:
-            a += ["--count", int(count)]
-        return self._pk(a + ["--foreground"], 30)
-
-    def ui_menu(self, path: str = "", app: str = "", list_only: bool = False):
-        if list_only or not path:
-            return self._pk(["menu", "list"] + self._target(app), 30)
-        return self._pk(["menu", "click", "--path", path] + self._target(app), 30)
-
-    def ui_scroll(self, direction: str, amount: int = 5, app: str = "", element: str = ""):
-        a = ["scroll", "--direction", direction, "--amount", int(amount or 5)] + self._target(app)
-        if element:
-            a += ["--on", element]
-        else:
-            a.append("--foreground")
-        return self._pk(a, 30)
-
-    def ui_window(self, action: str, app: str = "", x: int = None, y: int = None, width: int = None,
-                  height: int = None):
-        action = (action or "").strip()
-        if action == "list":
-            return self._pk(["window", "list"] + self._target(app), 30)
-        a = ["window", action] + self._target(app)
-        if action == "move" and x is not None and y is not None:
-            a += ["-x", int(x), "-y", int(y)]
-        if action == "resize" and width is not None and height is not None:
-            a += ["-w", int(width), "--height", int(height)]
-        if action == "set-bounds":
-            a += ["--x", int(x or 0), "--y", int(y or 0), "--width", int(width or 800), "--height", int(height or 600)]
-        if action == "focus":
-            a.append("--foreground")
-        return self._pk(a, 30)
-
-    def ui_app(self, action: str, name: str = ""):
-        action = (action or "").strip()
-        if action == "list":
-            return self._pk(["app", "list"], 30)
-        a = ["app", action]
-        if name:
-            a.append(name)
-        if action in ("launch", "switch", "focus", "relaunch"):
-            a.append("--foreground")
-        if action == "launch":
-            a.append("--wait-ready")
-        return self._pk(a, 45)
-
-    def ui_screenshot(self, path: str = "", app: str = ""):
-        path = _path(path) if path else os.path.join(HOME, "Desktop", f"jarvis-{int(time.time())}.png")
-        res = self._pk(["see", "--no-elements", "--path", path] + (self._target(app) if app else ["--mode", "screen"]), 45)
-        if isinstance(res, dict) and "error" not in res:
-            return {"status": "ok", "saved": path}
-        return res
-
-    def ui_run(self, args: str):
-        """Escape hatch: any other peekaboo subcommand, e.g. 'dialog list' or 'space list'."""
-        try:
-            parts = shlex.split(args or "")
-        except ValueError as e:
-            return {"error": str(e)}
-        if not parts:
-            return {"error": "empty"}
-        return self._pk(parts, 45)
-
     def stop_all(self):
         self.stopped = True
         self.pending = None
@@ -967,6 +673,66 @@ class Actions:
                 pass
         print("[stopped]")
         return {"status": "stopped", "note": "everything cancelled; tell the user briefly"}
+
+
+# ---------------------------------------------------------------- mac-cua UI control
+# mac-cua (https://github.com/hyprcat/mac-cua) is the only Mac UI-control path: an MCP stdio
+# server that reads app UIs (accessibility tree) and clicks/types/scrolls in the background,
+# without moving the user's cursor or stealing focus. Jarvis starts it once per run and
+# forwards the 9 UI tools to it. Screenshot images in its responses are dropped: Live API
+# function responses are text-only.
+MACCUA_DIR = os.environ.get("JARVIS_MACCUA", os.path.join(HOME, ".jarvis", "mac-cua"))
+MACCUA_TOOLS = {"list_apps", "get_app_state", "click", "type_text", "press_key", "set_value",
+                "scroll", "drag", "perform_secondary_action"}
+
+
+class MacCua:
+    """Async bridge to the mac-cua MCP stdio server. Restarts the server once on failure."""
+
+    def __init__(self, path: str):
+        self.path = path
+        self._stack = None
+        self._session = None
+        self._lock = asyncio.Lock()
+
+    async def start(self):
+        from mcp import ClientSession, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+        self._stack = contextlib.AsyncExitStack()
+        params = StdioServerParameters(
+            command="uv", args=["run", "--directory", self.path, "python", "main.py"])
+        read, write = await self._stack.enter_async_context(stdio_client(params))
+        self._session = await self._stack.enter_async_context(ClientSession(read, write))
+        await self._session.initialize()
+        print(f"[mac-cua] MCP server running ({self.path})")
+
+    async def call(self, name: str, args: dict) -> dict:
+        async with self._lock:
+            try:
+                if self._session is None:
+                    await self.start()
+                res = await self._session.call_tool(name, args)
+            except Exception as e:
+                print(f"[mac-cua] {name} failed ({e}); restarting server once")
+                await self.close()
+                try:
+                    await self.start()
+                    res = await self._session.call_tool(name, args)
+                except Exception as e2:
+                    return {"error": f"mac-cua {name} failed: {e2}"}
+        text = "\n".join(b.text for b in res.content if getattr(b, "type", None) == "text" and b.text)
+        print(f"[mac-cua] {name} done")
+        if res.isError:
+            return {"error": text or f"mac-cua {name} returned an error"}
+        return {"status": "ok", "result": _clip(text) or "done"}
+
+    async def close(self):
+        stack, self._stack, self._session = self._stack, None, None
+        if stack is not None:
+            try:
+                await stack.aclose()
+            except Exception:
+                pass
 
 
 def _fn(name, desc, props=None, required=None):
@@ -986,14 +752,6 @@ ACTION_TOOL = types.Tool(function_declarations=[
     _fn("run_applescript", "Run AppleScript to drive Mac apps (Calendar, Reminders, Notes, Messages, Music, "
         "Finder, Safari, volume, etc.). Sending or deleting is held for the user's spoken yes.",
         {"script": types.Schema(type=S)}, ["script"]),
-    _fn("type_text", "Type text into whatever app is in front, as if on the keyboard.",
-        {"text": types.Schema(type=S)}, ["text"]),
-    _fn("press_keys", "Press a key or shortcut in the front app, e.g. 'return', 'cmd+t', 'cmd+shift+4', 'tab'.",
-        {"keys": types.Schema(type=S)}, ["keys"]),
-    _fn("click", "Click on the main screen. x and y are fractions from 0 to 1 (0,0 top left; 1,1 bottom right), "
-        "estimated from the screen frame, so turn vision to screen first.",
-        {"x": types.Schema(type=N), "y": types.Schema(type=N),
-         "button": types.Schema(type=S, enum=["left", "right"]), "double": types.Schema(type=B)}, ["x", "y"]),
     _fn("notes_create", "Create a new Apple Notes note. Use this, not AppleScript, for any new note.",
         {"title": types.Schema(type=S), "body": types.Schema(type=S)}, ["title"]),
     _fn("notes_append", "Add text to the end of an existing Apple Notes note, found by (part of) its title.",
@@ -1024,50 +782,6 @@ ACTION_TOOL = types.Tool(function_declarations=[
         {"level": types.Schema(type=N), "mute": types.Schema(type=S, enum=["mute", "unmute"])}),
     _fn("notify", "Show a macOS notification.",
         {"message": types.Schema(type=S), "title": types.Schema(type=S)}, ["message"]),
-    _fn("mouse_move", "Move the mouse pointer. x,y are fractions 0 to 1 of the screen.",
-        {"x": types.Schema(type=N), "y": types.Schema(type=N)}, ["x", "y"]),
-    _fn("mouse_drag", "Press at x1,y1 and drag to x2,y2 (fractions 0 to 1 of the screen).",
-        {"x1": types.Schema(type=N), "y1": types.Schema(type=N), "x2": types.Schema(type=N),
-         "y2": types.Schema(type=N)}, ["x1", "y1", "x2", "y2"]),
-    _fn("list_apps", "List the running apps and which one is in front."),
-    _fn("switch_app", "Bring an app to the front (launches it if needed).",
-        {"name": types.Schema(type=S)}, ["name"]),
-    _fn("quit_app", "Quit an app.", {"name": types.Schema(type=S)}, ["name"]),
-    _fn("ui_see", "PEEKABOO: read the UI of an app (or the front window) as a list of elements with ids, roles and "
-        "labels. Use before clicking or typing in any app. Reliable, prefer over coordinate clicks.",
-        {"app": types.Schema(type=S), "window_title": types.Schema(type=S)}),
-    _fn("ui_click", "PEEKABOO: click a button, field, link, tab, checkbox or row by its visible text (query) or an "
-        "element id from ui_see. Much more reliable than click with x,y.",
-        {"query": types.Schema(type=S), "element": types.Schema(type=S), "app": types.Schema(type=S),
-         "window_title": types.Schema(type=S), "double": types.Schema(type=B), "right": types.Schema(type=B)}),
-    _fn("ui_type", "PEEKABOO: type text into the focused field of an app (click the field first with ui_click). "
-        "clear replaces existing text, enter presses Return after.",
-        {"text": types.Schema(type=S), "app": types.Schema(type=S), "clear": types.Schema(type=B),
-         "enter": types.Schema(type=B)}, ["text"]),
-    _fn("ui_set_value", "PEEKABOO: set a text field's value directly by element id from ui_see.",
-        {"value": types.Schema(type=S), "element": types.Schema(type=S), "app": types.Schema(type=S)},
-        ["value", "element"]),
-    _fn("ui_paste", "PEEKABOO: paste text through the clipboard into an app. Best for long or multi-line text.",
-        {"text": types.Schema(type=S), "app": types.Schema(type=S)}, ["text"]),
-    _fn("ui_press", "PEEKABOO: press keys, e.g. 'return', 'tab', 'cmd+n', 'cmd+shift+4', 'down down return'.",
-        {"keys": types.Schema(type=S), "app": types.Schema(type=S), "count": types.Schema(type=N)}, ["keys"]),
-    _fn("ui_menu", "PEEKABOO: click a menu bar item by path like 'File > New Note', or list an app's menus.",
-        {"path": types.Schema(type=S), "app": types.Schema(type=S), "list_only": types.Schema(type=B)}),
-    _fn("ui_scroll", "PEEKABOO: scroll up, down, left or right in the front app, or in an element.",
-        {"direction": types.Schema(type=S, enum=["up", "down", "left", "right"]), "amount": types.Schema(type=N),
-         "app": types.Schema(type=S), "element": types.Schema(type=S)}, ["direction"]),
-    _fn("ui_window", "PEEKABOO: list, focus, move, resize, set-bounds, minimize, maximize, restore or close an app's window.",
-        {"action": types.Schema(type=S, enum=["list", "focus", "move", "resize", "set-bounds", "minimize",
-                                              "maximize", "restore", "close"]),
-         "app": types.Schema(type=S), "x": types.Schema(type=N), "y": types.Schema(type=N),
-         "width": types.Schema(type=N), "height": types.Schema(type=N)}, ["action"]),
-    _fn("ui_app", "PEEKABOO: launch, quit, hide, unhide, switch, focus or list apps.",
-        {"action": types.Schema(type=S, enum=["launch", "quit", "hide", "unhide", "switch", "focus", "list"]),
-         "name": types.Schema(type=S)}, ["action"]),
-    _fn("ui_screenshot", "PEEKABOO: save a screenshot of the screen or one app (default: Desktop).",
-        {"path": types.Schema(type=S), "app": types.Schema(type=S)}),
-    _fn("ui_run", "PEEKABOO escape hatch: run any other peekaboo subcommand and flags, e.g. 'dialog list', "
-        "'space list', 'menubar list', 'drag ...'.", {"args": types.Schema(type=S)}, ["args"]),
     _fn("read_file", "Read a text file.", {"path": types.Schema(type=S)}, ["path"]),
     _fn("list_dir", "List the files in a folder.", {"path": types.Schema(type=S)}, ["path"]),
     _fn("write_file", "Write or append text to a file. Replacing an existing file or writing outside the "
@@ -1075,6 +789,49 @@ ACTION_TOOL = types.Tool(function_declarations=[
         {"path": types.Schema(type=S), "content": types.Schema(type=S), "append": types.Schema(type=B)},
         ["path", "content"]),
 ])
+I = "INTEGER"
+MAC_TOOL = types.Tool(function_declarations=[
+    _fn("list_apps", "MAC-CUA: list running and recently used apps with bundle ids, pids and window_ids. "
+        "window_id is how you target a window in the other mac-cua tools."),
+    _fn("get_app_state", "MAC-CUA: read one app's UI as an accessibility tree (elements with indices, "
+        "roles, labels, values) plus its window info. Always call this first before clicking, typing or "
+        "scrolling in an app, and again after each action. Launches the app if it is not running. Use app "
+        "(name or bundle id) for the first call, then window_id from the latest snapshot.",
+        {"app": types.Schema(type=S), "window_id": types.Schema(type=I)}),
+    _fn("click", "MAC-CUA: click an element by its index from the latest get_app_state, or by x,y pixel "
+        "coordinates in that screenshot's space. Prefer element_index. Background-targeted: never moves "
+        "the user's cursor or changes focus.",
+        {"app": types.Schema(type=S), "window_id": types.Schema(type=I),
+         "element_index": types.Schema(type=S), "x": types.Schema(type=N), "y": types.Schema(type=N),
+         "click_count": types.Schema(type=I),
+         "mouse_button": types.Schema(type=S, enum=["left", "right", "middle"])}),
+    _fn("type_text", "MAC-CUA: type literal text into an app in the background. The target control must "
+        "already have focus unless element_index is given. Prefer set_value for text fields.",
+        {"text": types.Schema(type=S), "app": types.Schema(type=S), "window_id": types.Schema(type=I),
+         "element_index": types.Schema(type=S)}, ["text"]),
+    _fn("press_key", "MAC-CUA: press a key or combo in an app, xdotool syntax: 'Return', 'Tab', 'super+c' "
+        "(super = Cmd), 'super+shift+4'. Sent to the target process in the background.",
+        {"key": types.Schema(type=S), "app": types.Schema(type=S), "window_id": types.Schema(type=I),
+         "element_index": types.Schema(type=S)}, ["key"]),
+    _fn("set_value", "MAC-CUA: set a text field's value directly by element_index from the latest "
+        "get_app_state. More reliable than type_text, needs no focus.",
+        {"element_index": types.Schema(type=S), "value": types.Schema(type=S), "app": types.Schema(type=S),
+         "window_id": types.Schema(type=I)}, ["element_index", "value"]),
+    _fn("scroll", "MAC-CUA: scroll an element (element_index) or a point (x, y) up, down, left or right "
+        "by pages.",
+        {"direction": types.Schema(type=S, enum=["up", "down", "left", "right"]), "app": types.Schema(type=S),
+         "window_id": types.Schema(type=I), "element_index": types.Schema(type=S),
+         "x": types.Schema(type=N), "y": types.Schema(type=N), "pages": types.Schema(type=I)}, ["direction"]),
+    _fn("drag", "MAC-CUA: drag from one point to another in the app's screenshot pixel space.",
+        {"from_x": types.Schema(type=N), "from_y": types.Schema(type=N), "to_x": types.Schema(type=N),
+         "to_y": types.Schema(type=N), "app": types.Schema(type=S), "window_id": types.Schema(type=I)},
+        ["from_x", "from_y", "to_x", "to_y"]),
+    _fn("perform_secondary_action", "MAC-CUA: invoke a non-primary accessibility action on an element "
+        "(from its secondary_actions list in get_app_state), e.g. expand, collapse, zoom.",
+        {"element_index": types.Schema(type=S), "action": types.Schema(type=S), "app": types.Schema(type=S),
+         "window_id": types.Schema(type=I)}, ["element_index", "action"]),
+])
+
 CONFIRM_TOOL = types.Tool(function_declarations=[
     _fn("ask_confirmation", "Ask the user to approve a risky UI step you are about to do yourself, such as "
         "clicking Send, Buy, Pay, Post or Delete. summary completes 'I'm about to ...'.",
@@ -1115,12 +872,25 @@ async def main(args):
     if not key:
         sys.exit("Set GEMINI_API_KEY (get one free at https://aistudio.google.com/apikey)")
     client = genai.Client(api_key=key, http_options={"api_version": "v1beta"})
-    tools = [VISION_TOOL] + ([ACTION_TOOL, STOP_TOOL] + ([CONFIRM_TOOL] if CONFIRM else []) if ACTIONS_ON else [])
+    maccua = MacCua(MACCUA_DIR)
+    mac_ok = False
+    if ACTIONS_ON:
+        if not os.path.isdir(MACCUA_DIR) or not shutil.which("uv"):
+            print("[mac-cua] NOT READY (needs uv and ~/.jarvis/mac-cua). Run: bash run.sh. UI tools off.")
+        else:
+            try:
+                await maccua.start()
+                mac_ok = True
+            except Exception as e:
+                print(f"[mac-cua] failed to start: {e}. UI tools off.")
+                await maccua.close()
+    tools = [VISION_TOOL] + (([ACTION_TOOL, STOP_TOOL] + ([MAC_TOOL] if mac_ok else [])
+                              + ([CONFIRM_TOOL] if CONFIRM else [])) if ACTIONS_ON else [])
     if SEARCH:
         tools.append(types.Tool(google_search=types.GoogleSearch()))
     config = types.LiveConnectConfig(
         response_modalities=["AUDIO"],
-        system_instruction=build_system(),
+        system_instruction=build_system(mac_ok),
         tools=tools,
         speech_config=types.SpeechConfig(
             voice_config=types.VoiceConfig(
@@ -1205,6 +975,16 @@ async def main(args):
                         vision.set_mode(src)
                         print(f"[vision: {src}]")
                         result = {"status": f"vision is now {src}. A frame arrives about every second."}
+                elif ACTIONS_ON and fc.name in MACCUA_TOOLS:
+                    if not mac_ok:
+                        result = {"error": "mac-cua is not running; tell the user to run: bash run.sh"}
+                    else:
+                        try:
+                            result = await asyncio.wait_for(maccua.call(fc.name, a), timeout=180)
+                        except asyncio.TimeoutError:
+                            result = {"error": "mac-cua tool timed out"}
+                        except Exception as e:
+                            result = {"error": str(e)}
                 elif ACTIONS_ON and fc.name in ACTION_NAMES:
                     try:
                         if fc.name == "stop_all":
@@ -1281,6 +1061,7 @@ async def main(args):
                     t.cancel()
                 vision.close()
                 acts.stop_all()
+                await maccua.close()
 
 
 if __name__ == "__main__":
