@@ -54,10 +54,11 @@ Groceries note", "read my Ideas note", "find notes about interview", "open youtu
 "read this page", "click Sign in", "take a screenshot", "volume 30", "notify me done", "switch to Safari",
 "scroll down" (page down).
 
-Tools: open apps/URLs/files, shell (zsh), AppleScript, type, press keys, click, mouse move and drag,
-list/switch/quit apps, Apple Notes (create, append, read, find, list), Brave (open, tabs, switch, close tab,
-read page, click by text, type into fields, run JavaScript), screenshots (saved to Desktop), volume,
-notifications, read/list/write files.
+Tools: open apps/URLs/files, shell (zsh), AppleScript, full UI control of any app through mac-cua
+(read an app's UI, click, type, scroll and more in the background, without touching your cursor or
+focus; see the mac-cua section below), Apple Notes (create, append, read, find, list), Brave (open, tabs,
+switch, close tab, read page, click by text, type into fields, run JavaScript), screenshots (saved to
+Desktop), volume, notifications, read/list/write files.
 
 Safety:
 - Stop: say "stop", or press Enter in the terminal (works even while Jarvis is talking). It kills the
@@ -77,25 +78,28 @@ macOS permissions (System Settings > Privacy & Security), for whichever app runs
   if you said no, turn it on here.
 - Screen & System Audio Recording (vision and screenshots) and Microphone.
 
-## Peekaboo UI control (step 5)
+## mac-cua UI control (step 5)
 
 ```bash
 git pull
 bash run.sh
 ```
 
-`run.sh` installs [Peekaboo](https://peekaboo.sh) if it is missing: first the official release binary (no Homebrew or Command Line Tools needed, goes to `~/.jarvis/peekaboo`, macOS 15+), then brew or npm as fallbacks. Every Peekaboo call prints a `[peekaboo] ...` line in the terminal
-(macOS 15 or later). Jarvis then reads any app's UI (`ui_see`) and acts on it by visible
-text or element id: `ui_click`, `ui_type`, `ui_paste`, `ui_set_value`, `ui_press`, `ui_menu` (e.g.
-File > New Note), `ui_scroll`, `ui_window`, `ui_app`, `ui_screenshot`, and `ui_run` for any other peekaboo
-command. These replace guessing coordinates. The older tools stay as fallback. Try: "open Notes and make a
-new note with my shopping list", "click the Sign in button in Safari", "what's on my screen in Finder?",
-"use the File menu in Pages to export a PDF".
+`run.sh` clones [mac-cua](https://github.com/hyprcat/mac-cua) (release branch) to `~/.jarvis/mac-cua` and
+installs it with [uv](https://docs.astral.sh/uv/) (installed automatically if missing; uv brings its own
+Python 3.13+). mac-cua is an open-source MCP server that controls Mac apps in the background: it reads an
+app's UI as an accessibility tree and clicks, types, sets values, presses keys, scrolls and drags by
+element, all without moving your cursor or stealing focus. It runs fully local: no accounts, no telemetry,
+no network calls. Jarvis starts it once per run and uses its 9 tools (`list_apps`, `get_app_state`,
+`click`, `type_text`, `press_key`, `set_value`, `scroll`, `drag`, `perform_secondary_action`) for all UI
+work; they replace the older coordinate-click and keyboard tools. Every mac-cua call prints a
+`[mac-cua] ...` line. Try: "open Notes and make a new note with my shopping list", "click the Sign in
+button in Safari", "what's on my screen in Finder?", "scroll down in Mail".
 
-Permissions for Peekaboo (System Settings > Privacy & Security): Screen & System Audio Recording and
-Accessibility, for Terminal (reopen Terminal after enabling). No Automation permission is needed for
-Peekaboo. Check with `peekaboo permissions status`. Typing and key presses use the foreground, so do not
-touch the keyboard while Jarvis works.
+Permissions (System Settings > Privacy & Security), for whichever app runs Jarvis (Terminal):
+Accessibility and Screen & System Audio Recording, the same two as before. mac-cua asks on its first
+call if they are missing. Quitting an app and moving or resizing windows are not in mac-cua; Jarvis uses
+run_applescript for those. Override the install location with `JARVIS_MACCUA=/path/to/mac-cua`.
 
 ## Options (env vars)
 
@@ -105,6 +109,7 @@ touch the keyboard while Jarvis works.
 - `JARVIS_ACTIONS` `0` turns action mode off.
 - `JARVIS_CONFIRM` `1` asks for a spoken yes before risky actions (default off).
 - `JARVIS_BROWSER` default `Brave Browser`.
+- `JARVIS_MACCUA` mac-cua checkout path, default `~/.jarvis/mac-cua`.
 - `JARVIS_HEADPHONES` `1` full duplex (interruptible), `0` mute mic while speaking. Default: auto-detect.
 
 ## Roadmap
@@ -113,5 +118,5 @@ touch the keyboard while Jarvis works.
 2. Vision: screen share and webcam frames at about 1 fps (done)
 3. Actions: open apps, run commands, type and click (done)
 4. More control: Notes, Brave, screenshots, volume, notifications, mouse (done)
-5. Peekaboo UI automation (done)
+5. mac-cua UI automation (done)
 6. iPhone: Shortcuts and phone camera streamed to the Mac
