@@ -108,6 +108,14 @@ def build_system(mac_ok: bool = True) -> str:
             "unless you saw proof in the app state. If a control you need is not in the tree, switch to "
             "the right tab or section first (for example Clock opens on World Clock, so click its "
             "Stopwatch tab, then Start), and call get_app_state again. "
+            "TASK LOOP: a UI task is a loop, never one step. Reading the state is NOT doing the task. "
+            "Repeat: get_app_state, pick the next control, act on it, read state_after_action, until the "
+            "goal itself is visible in the app (for 'start the stopwatch' that means a Stop or Lap "
+            "button and a running time, not just the Clock window being open). Do not speak to the "
+            "user between steps; speak once at the end. Make as many tool calls as it takes, at least "
+            "one action call for any task that asks to start, change, set, press, toggle or type "
+            "something. If after about 6 tries you cannot reach the goal, say honestly what you did "
+            "and what you could not confirm, never that it worked. "
         )
         if CONFIRM:
             can += (
@@ -713,6 +721,7 @@ class MacCua:
         self._stack = None
         self._session = None
         self._lock = asyncio.Lock()
+        self.closing = False  # set on Ctrl+C / shutdown so a dead server is not restarted
 
     async def start(self):
         from mcp import ClientSession, StdioServerParameters
@@ -722,7 +731,7 @@ class MacCua:
             command="uv", args=["run", "--directory", self.path, "python", "main.py"])
         read, write = await self._stack.enter_async_context(stdio_client(params))
         self._session = await self._stack.enter_async_context(ClientSession(read, write))
-        await self._session.initialize()
+        await asyncio.wait_for(self._session.initialize(), timeout=60)
         print(f"[mac-cua] MCP server running ({self.path})")
 
     async def _raw(self, name: str, args: dict):
@@ -732,23 +741,51 @@ class MacCua:
                 await self.start()
             res = await self._session.call_tool(name, args)
         except Exception as e:
+            if self.closing:
+                return f"mac-cua {name} stopped (shutting down)", True
             print(f"[mac-cua] {name} failed ({e}); restarting server once")
             await self.close()
             try:
-                await self.start()
-                res = await self._session.call_tool(name, args)
+                await asyncio.wait_for(self.start(), timeout=90)
+                res = await asyncio.wait_for(self._session.call_tool(name, args), timeout=60)
             except Exception as e2:
-                return f"mac-cua {name} failed: {e2}", True
+                return f"mac-cua {name} failed: {e2!r}", True
         text = "\n".join(b.text for b in res.content if getattr(b, "type", None) == "text" and b.text)
         return text, bool(res.isError)
+
+    @staticmethod
+    def _weak_state(text: str) -> bool:
+        """True when a get_app_state result has no usable UI (app still opening, no key window)."""
+        t = (text or "").lower()
+        return len(t.strip()) < 300 or "no key window" in t or "no windows" in t
 
     async def call(self, name: str, args: dict) -> dict:
         async with self._lock:
             text, is_err = await self._raw(name, args)
+            if name == "get_app_state" and not is_err and not self.closing:
+                # A freshly launched app often has no window for a moment. Re-read instead of
+                # handing the model an empty tree it might mistake for success.
+                for i in range(5):
+                    if not self._weak_state(text):
+                        break
+                    print(f"[mac-cua] get_app_state: window not ready, re-reading ({i + 1}/5)")
+                    await asyncio.sleep(1.2)
+                    text, is_err = await self._raw(name, args)
+                    if is_err:
+                        break
             print(f"[mac-cua] {name} done")
             if is_err:
                 return {"error": _clip_ui(text) or f"mac-cua {name} returned an error"}
             out = {"status": "ok", "result": _clip_ui(text) or "done"}
+            if name == "get_app_state":
+                if self._weak_state(text):
+                    out["warning"] = ("The app has no usable window or UI yet. Nothing is confirmed. "
+                                      "Call get_app_state again, or open_target the app, before saying anything.")
+                else:
+                    out["next_step"] = ("This only READ the app. The task is not done unless the goal is "
+                                        "already visible in this tree. If it is not, do not talk yet: call "
+                                        "click / set_value / type_text / press_key on the right element "
+                                        "now, then check state_after_action.")
             # After every action, re-read the app so the model sees the real outcome and can verify.
             if name in MACCUA_ACTIONS and (args.get("app") or args.get("window_id") is not None):
                 await asyncio.sleep(0.7)
@@ -757,7 +794,8 @@ class MacCua:
                 print("[mac-cua] auto get_app_state after " + name)
                 out["state_after_action"] = _clip_ui(after)
                 out["note"] = ("state_after_action is the fresh UI after your action. Check it shows the "
-                               "expected change before telling the user it worked.")
+                               "expected change. If the goal is not visible yet, do the next action now "
+                               "(do not talk yet). Only say it worked if you can name what you saw.")
             return out
 
     async def close(self):
@@ -939,6 +977,11 @@ async def main(args):
     )
 
     loop = asyncio.get_running_loop()
+    ui = {"calls": 0, "acts": 0, "nudges": 0, "said": "", "last": ""}
+
+    def ui_reset():
+        ui.update(calls=0, acts=0, nudges=0, said="", last="")
+
     mic_q: asyncio.Queue = asyncio.Queue(maxsize=50)
 
     def on_mic(indata, frames, t, status):
@@ -1014,6 +1057,10 @@ async def main(args):
                         result = {"error": "mac-cua is not running; tell the user to run: bash run.sh"}
                     else:
                         try:
+                            ui["calls"] += 1
+                            ui["last"] = fc.name
+                            if fc.name in MACCUA_ACTIONS:
+                                ui["acts"] += 1
                             result = await asyncio.wait_for(maccua.call(fc.name, a), timeout=180)
                         except asyncio.TimeoutError:
                             result = {"error": "mac-cua tool timed out"}
@@ -1046,10 +1093,43 @@ async def main(args):
         def add(who, text):
             if last[0] and last[0] != who:
                 flush(last[0])
+            if who == "you" and last[0] != "you":
+                ui_reset()  # a new request from the user starts a fresh task loop
             last[0] = who
             bufs[who] += text
+            if who == "jarvis":
+                ui["said"] += text
             if who == "you":
                 acts.hear(text)
+
+        CLAIM_RE = re.compile(r"\b(done|opened|open now|running|started|clicked|closed|set|"
+                              r"turned|enabled|disabled|created|i've|i have|all set)\b", re.I)
+
+        async def nudge_if_unfinished():
+            """Gemini Live often ends its turn after one tool result. If it only READ the UI (or
+            claimed success right after a read), push it back into the get-state/act/verify loop."""
+            if not ui["calls"] or ui["nudges"] >= 4:
+                return
+            said = ui["said"]
+            ui["said"] = ""
+            read_only = ui["acts"] == 0 and ui["last"] == "get_app_state"
+            if not (read_only and (CLAIM_RE.search(said) or not said.strip())):
+                return
+            ui["nudges"] += 1
+            print(f"[loop-guard] turn ended after only reading the UI; asking Jarvis to continue ({ui['nudges']}/4)")
+            msg = ("SYSTEM CHECK: you only called get_app_state and no action. Do not tell the user it "
+                   "is done. Compare the latest app state with the user's goal. If the goal is not "
+                   "visible, call get_app_state / click / set_value now and keep going until it is. "
+                   "If the user only asked you to read or open something and it is shown, answer briefly.")
+            try:
+                await session.send_realtime_input(text=msg)
+            except Exception:
+                try:
+                    await session.send_client_content(
+                        turns=types.Content(role="user", parts=[types.Part(text=msg)]),
+                        turn_complete=True)
+                except Exception as e:
+                    print(f"[loop-guard] could not nudge: {e}")
 
         async def receive():
             while True:
@@ -1076,6 +1156,8 @@ async def main(args):
                     if sc.turn_complete or sc.generation_complete:
                         flush()
                         last[0] = None
+                        if sc.turn_complete:
+                            asyncio.create_task(nudge_if_unfinished())
 
         async def play():
             while True:
@@ -1088,9 +1170,20 @@ async def main(args):
 
         with mic, speaker:
             tasks = [asyncio.create_task(c) for c in (send_mic(), receive(), play(), send_frames())]
+            def on_sigint():
+                maccua.closing = True  # the child got Ctrl+C too; do not restart it
+                for t in tasks:
+                    t.cancel()
+            try:
+                loop.add_signal_handler(signal.SIGINT, on_sigint)
+            except (NotImplementedError, RuntimeError):
+                pass
             try:
                 await asyncio.gather(*tasks)
+            except asyncio.CancelledError:
+                print("[stopped]")
             finally:
+                maccua.closing = True
                 for t in tasks:
                     t.cancel()
                 vision.close()
