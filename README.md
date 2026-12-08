@@ -54,9 +54,9 @@ Groceries note", "read my Ideas note", "find notes about interview", "open youtu
 "read this page", "click Sign in", "take a screenshot", "volume 30", "notify me done", "switch to Safari",
 "scroll down" (page down).
 
-Tools: open apps/URLs/files, shell (zsh), AppleScript, full UI control of any app through mac-cua
+Tools: open apps/URLs/files, shell (zsh), AppleScript, full UI control of any app through mac-use
 (read an app's UI, click, type, scroll and more in the background, without touching your cursor or
-focus; see the mac-cua section below), Apple Notes (create, append, read, find, list), Brave (open, tabs,
+focus; see the mac-use section below), Apple Notes (create, append, read, find, list), Brave (open, tabs,
 switch, close tab, read page, click by text, type into fields, run JavaScript), screenshots (saved to
 Desktop), volume, notifications, read/list/write files.
 
@@ -78,28 +78,27 @@ macOS permissions (System Settings > Privacy & Security), for whichever app runs
   if you said no, turn it on here.
 - Screen & System Audio Recording (vision and screenshots) and Microphone.
 
-## mac-cua UI control (step 5)
+## mac-use UI control (step 5)
 
 ```bash
 git pull
 bash run.sh
 ```
 
-`run.sh` clones [mac-cua](https://github.com/hyprcat/mac-cua) (release branch) to `~/.jarvis/mac-cua` and
-installs it with [uv](https://docs.astral.sh/uv/) (installed automatically if missing; uv brings its own
-Python 3.13+). mac-cua is an open-source MCP server that controls Mac apps in the background: it reads an
-app's UI as an accessibility tree and clicks, types, sets values, presses keys, scrolls and drags by
-element, all without moving your cursor or stealing focus. It runs fully local: no accounts, no telemetry,
-no network calls. Jarvis starts it once per run and uses its 9 tools (`list_apps`, `get_app_state`,
-`click`, `type_text`, `press_key`, `set_value`, `scroll`, `drag`, `perform_secondary_action`) for all UI
-work; they replace the older coordinate-click and keyboard tools. Every mac-cua call prints a
-`[mac-cua] ...` line. Try: "open Notes and make a new note with my shopping list", "click the Sign in
-button in Safari", "what's on my screen in Finder?", "scroll down in Mail".
+`run.sh` installs [mac-use](https://github.com/entpnomad/mac-use) (pinned to commit b634ca8, MIT) into the
+venv. mac-use is a local MCP server that controls any Mac app through the Accessibility API (System Events).
+It has no network calls and no telemetry. Jarvis starts it as a child process and uses `get_ui_elements`,
+`click_element`, `type_text`, `press_key`, `menu_action`, `fill_form`, `read_element`, `list_windows`,
+`activate_app` and `click_at`.
 
-Permissions (System Settings > Privacy & Security), for whichever app runs Jarvis (Terminal):
-Accessibility and Screen & System Audio Recording, the same two as before. mac-cua asks on its first
-call if they are missing. Quitting an app and moving or resizing windows are not in mac-cua; Jarvis uses
-run_applescript for those. Override the install location with `JARVIS_MACCUA=/path/to/mac-cua`.
+How the loop works: every action is followed by an automatic re-read of the app (`state_after_action`),
+failed calls are retried once, a missing app is launched and re-read until its window appears, and the
+loop guard pushes Jarvis back to act if a turn ends after only reading. Jarvis may only say a task worked
+if it saw proof in the app state. Every call prints a `[mac-use] ...` line.
+
+Permissions (System Settings > Privacy & Security), for the app that runs Jarvis (Terminal):
+Accessibility (required for mac-use), Automation (allow Terminal to control System Events when asked),
+plus Screen & System Audio Recording and Microphone. Optional: `brew install cliclick` for coordinate clicks.
 
 ## Options (env vars)
 
@@ -109,7 +108,6 @@ run_applescript for those. Override the install location with `JARVIS_MACCUA=/pa
 - `JARVIS_ACTIONS` `0` turns action mode off.
 - `JARVIS_CONFIRM` `1` asks for a spoken yes before risky actions (default off).
 - `JARVIS_BROWSER` default `Brave Browser`.
-- `JARVIS_MACCUA` mac-cua checkout path, default `~/.jarvis/mac-cua`.
 - `JARVIS_HEADPHONES` `1` full duplex (interruptible), `0` mute mic while speaking. Default: auto-detect.
 
 ## Roadmap
@@ -118,5 +116,5 @@ run_applescript for those. Override the install location with `JARVIS_MACCUA=/pa
 2. Vision: screen share and webcam frames at about 1 fps (done)
 3. Actions: open apps, run commands, type and click (done)
 4. More control: Notes, Brave, screenshots, volume, notifications, mouse (done)
-5. mac-cua UI automation (done)
+5. mac-use UI automation (done)
 6. iPhone: Shortcuts and phone camera streamed to the Mac
