@@ -8,7 +8,7 @@ Vision (step 2): starts OFF. Say "can you see my screen?", "see my cam feed" or
 "stop looking" to switch it.
 
 Action mode (steps 3-5): Jarvis can open apps and links, run shell commands, run AppleScript,
-control any app's UI through mac-cua (read its accessibility tree, click, type, scroll, all in
+control any app's UI through mac-use (read its accessibility tree, click, type, press keys, all in
 the background without touching the user's cursor or focus), control Apple Notes, drive the
 Brave browser (tabs, read, click, type), take screenshots, set volume, show notifications,
 and read/write files. No confirmation prompts by default; set JARVIS_CONFIRM=1 to hold risky
@@ -77,16 +77,13 @@ def build_system(mac_ok: bool = True) -> str:
         if mac_ok:
             can += (
                 "For ANY work inside an app's window (buttons, fields, menus, dialogs, lists, Settings, "
-                "Finder, Safari, Mail, Notes editing beyond create/append) use the mac-cua tools: "
-                "get_app_state to read the app's UI (an element list with indices and window_ids), then "
-                "click, type_text, set_value, press_key, scroll, drag or perform_secondary_action, passing "
-                "the app name or window_id and only element_index values from the LATEST get_app_state "
-                "(indices from older snapshots are invalid). Call get_app_state again after each step to "
-                "check it worked. Prefer click by element_index over x,y, and set_value over type_text in "
-                "text fields. press_key uses xdotool syntax: 'super+c' is Cmd+C, 'Return', 'Tab'. mac-cua "
-                "works in the background: it never moves the user's cursor or steals focus and launches "
-                "apps by name itself, so never ask the user to bring an app forward or stop typing, just "
-                "name the app or window_id. "
+                "Finder, Safari, Mail, Notes editing beyond create/append) use the mac-use tools: "
+                "get_ui_elements reads the app's controls (role, name, value); click_element presses a "
+                "control by name ('button:Start'); type_text, press_key, menu_action and fill_form do the "
+                "rest; click_at x,y is the last resort. app_name is the process name (list_windows shows "
+                "it, e.g. 'Clock', 'Safari', 'System Settings'). get_ui_elements launches the app if it "
+                "is not running. Every action automatically returns state_after_action, the re-read UI. "
+                "mac-use brings the app to the front while it works, so just do it. "
             )
         can += (
             "Prefer the specific tools for everything that is not UI control: notes_create, notes_append, "
@@ -95,21 +92,21 @@ def build_system(mac_ok: bool = True) -> str:
             "browser_read, browser_click, browser_type and browser_js for the Brave browser (read a page "
             "with browser_read, do not guess what is on it); screenshot, set_volume, notify; open_target "
             "to open apps, links and files; run_shell for terminal commands; run_applescript for other Mac "
-            "apps (Calendar, Reminders, Messages, Music) and for the few things mac-cua cannot do, like "
+            "apps (Calendar, Reminders, Messages, Music) and for the few things mac-use cannot do, like "
             "quitting an app or moving a window; read_file, list_dir and write_file for files. "
             "If a tool returns an error, read it, fix the problem and try once more before telling "
             "the user. Never claim you did something unless the tool result says it worked. "
             "VERIFY UI WORK: a click or keypress is not success. After each UI action read the "
-            "state_after_action in the result (or call get_app_state) and confirm the expected change "
+            "state_after_action in the result (or call get_ui_elements) and confirm the expected change "
             "is really there, for example a stopwatch shows running time or a Stop button. If you "
             "cannot see the change, try another way (look for the right tab, button or element index "
-            "in the tree) and say plainly what you could not confirm. Never use run_applescript to "
+            "in the list) and say plainly what you could not confirm. Never use run_applescript to "
             "click, press or toggle things inside an app window, and never say a UI task is done "
             "unless you saw proof in the app state. If a control you need is not in the tree, switch to "
             "the right tab or section first (for example Clock opens on World Clock, so click its "
-            "Stopwatch tab, then Start), and call get_app_state again. "
+            "Stopwatch tab, then Start), and call get_ui_elements again. "
             "TASK LOOP: a UI task is a loop, never one step. Reading the state is NOT doing the task. "
-            "Repeat: get_app_state, pick the next control, act on it, read state_after_action, until the "
+            "Repeat: get_ui_elements, pick the next control, act on it, read state_after_action, until the "
             "goal itself is visible in the app (for 'start the stopwatch' that means a Stop or Lap "
             "button and a running time, not just the Clock window being open). Do not speak to the "
             "user between steps; speak once at the end. Make as many tool calls as it takes, at least "
@@ -692,106 +689,135 @@ class Actions:
         return {"status": "stopped", "note": "everything cancelled; tell the user briefly"}
 
 
-# ---------------------------------------------------------------- mac-cua UI control
-# mac-cua (https://github.com/hyprcat/mac-cua) is the only Mac UI-control path: an MCP stdio
-# server that reads app UIs (accessibility tree) and clicks/types/scrolls in the background,
-# without moving the user's cursor or stealing focus. Jarvis starts it once per run and
-# forwards the 9 UI tools to it. Screenshot images in its responses are dropped: Live API
-# function responses are text-only.
-MACCUA_DIR = os.environ.get("JARVIS_MACCUA", os.path.join(HOME, ".jarvis", "mac-cua"))
-MACCUA_ACTIONS = {"click", "type_text", "press_key", "set_value", "scroll", "drag",
-                  "perform_secondary_action"}
-MACCUA_MAX = 24000  # UI trees are big; the generic 4000 cut off buttons below the fold
+# ---------------------------------------------------------------- mac-use UI control
+# mac-use (https://github.com/entpnomad/mac-use, pinned in requirements.txt) is an MCP stdio server
+# that reads and drives any Mac app through the Accessibility API (System Events). It runs as a
+# local child process of Jarvis (python -m mac_use). Jarvis wraps it in an observe/act/verify
+# loop: every action is followed by an automatic re-read of the app, failures are retried, and
+# the model is told the result in plain words.
+MACUSE_OBSERVE = {"list_windows", "get_ui_elements", "read_element"}
+MACUSE_ACTIONS = {"click_element", "type_text", "press_key", "menu_action", "fill_form",
+                  "click_at", "activate_app"}
+MACUSE_TOOLS = MACUSE_OBSERVE | MACUSE_ACTIONS
+MACUSE_MAX = 24000  # UI trees are big; the generic 4000 cut off buttons below the fold
+VERIFY_ROLES = ("AXButton,AXStaticText,AXTextField,AXTextArea,AXCheckBox,AXRadioButton,AXPopUpButton,"
+                "AXSlider,AXTab,AXMenuItem,AXSwitch,AXComboBox")
 
 
 def _clip_ui(s: str) -> str:
     s = s or ""
-    return s if len(s) <= MACCUA_MAX else s[:MACCUA_MAX] + f"\n...[cut, {len(s) - MACCUA_MAX} more chars]"
+    return s if len(s) <= MACUSE_MAX else s[:MACUSE_MAX] + f"\n...[cut, {len(s) - MACUSE_MAX} more chars]"
 
 
-MACCUA_TOOLS = {"list_apps", "get_app_state", "click", "type_text", "press_key", "set_value",
-                "scroll", "drag", "perform_secondary_action"}
+class MacUse:
+    """Async bridge to the mac-use MCP stdio server. One call at a time, retries, restart on crash."""
 
-
-class MacCua:
-    """Async bridge to the mac-cua MCP stdio server. Restarts the server once on failure."""
-
-    def __init__(self, path: str):
-        self.path = path
+    def __init__(self):
         self._stack = None
         self._session = None
         self._lock = asyncio.Lock()
         self.closing = False  # set on Ctrl+C / shutdown so a dead server is not restarted
+        self.last_app = ""
 
     async def start(self):
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
         self._stack = contextlib.AsyncExitStack()
-        params = StdioServerParameters(
-            command="uv", args=["run", "--directory", self.path, "python", "main.py"])
+        params = StdioServerParameters(command=sys.executable, args=["-m", "mac_use"])
         read, write = await self._stack.enter_async_context(stdio_client(params))
         self._session = await self._stack.enter_async_context(ClientSession(read, write))
         await asyncio.wait_for(self._session.initialize(), timeout=60)
-        print(f"[mac-cua] MCP server running ({self.path})")
+        print("[mac-use] MCP server running")
 
     async def _raw(self, name: str, args: dict):
-        """One MCP call with a single server restart on failure. Returns (text, is_error)."""
+        """One MCP call; restarts the server once if the connection died. Returns (text, is_error)."""
         try:
             if self._session is None:
                 await self.start()
-            res = await self._session.call_tool(name, args)
+            res = await asyncio.wait_for(self._session.call_tool(name, args), timeout=75)
         except Exception as e:
             if self.closing:
-                return f"mac-cua {name} stopped (shutting down)", True
-            print(f"[mac-cua] {name} failed ({e}); restarting server once")
+                return f"mac-use {name} stopped (shutting down)", True
+            print(f"[mac-use] {name} failed ({e!r}); restarting server once")
             await self.close()
             try:
-                await asyncio.wait_for(self.start(), timeout=90)
-                res = await asyncio.wait_for(self._session.call_tool(name, args), timeout=60)
+                await asyncio.wait_for(self.start(), timeout=60)
+                res = await asyncio.wait_for(self._session.call_tool(name, args), timeout=75)
             except Exception as e2:
-                return f"mac-cua {name} failed: {e2!r}", True
+                return f"mac-use {name} failed: {e2!r}", True
         text = "\n".join(b.text for b in res.content if getattr(b, "type", None) == "text" and b.text)
-        return text, bool(res.isError)
+        bad = bool(res.isError) or text.strip().upper().startswith("ERROR")
+        return text, bad
+
+    async def _retry(self, name: str, args: dict, tries: int = 2):
+        text, bad = await self._raw(name, args)
+        for i in range(tries - 1):
+            if not bad or self.closing:
+                break
+            print(f"[mac-use] {name} error, retrying: {text[:120]!r}")
+            await asyncio.sleep(1.0)
+            text, bad = await self._raw(name, args)
+        return text, bad
 
     @staticmethod
-    def _weak_state(text: str) -> bool:
-        """True when a get_app_state result has no usable UI (app still opening, no key window)."""
-        t = (text or "").lower()
-        return len(t.strip()) < 300 or "no key window" in t or "no windows" in t
+    def _weak(text: str) -> bool:
+        t = (text or "").strip().lower()
+        return len(t) < 20 or t.startswith("no ") or "no matching elements" in t or "no ui elements" in t
+
+    async def read_app(self, app: str, window_index: int = 1, filtered: bool = True):
+        """Read an app's UI. Launches the app if needed and waits for its window."""
+        args = {"app_name": app, "window_index": window_index}
+        if filtered:
+            args["filter_roles"] = VERIFY_ROLES
+            args["max_depth"] = 8
+        text, bad = await self._retry("get_ui_elements", args)
+        for i in range(5):
+            if not (bad or self._weak(text)) or self.closing:
+                break
+            if i == 0:
+                # not running or no window yet: launch it, then keep re-reading
+                await asyncio.to_thread(subprocess.run, ["open", "-a", app], capture_output=True)
+            print(f"[mac-use] {app}: window not ready, re-reading ({i + 1}/5)")
+            await asyncio.sleep(1.5)
+            text, bad = await self._raw("get_ui_elements", args)
+        if (bad or self._weak(text)) and filtered:
+            text2, bad2 = await self._raw("get_ui_elements", {"app_name": app, "window_index": window_index})
+            if not bad2 and not self._weak(text2):
+                return text2, False
+        return text, bad or self._weak(text)
 
     async def call(self, name: str, args: dict) -> dict:
         async with self._lock:
-            text, is_err = await self._raw(name, args)
-            if name == "get_app_state" and not is_err and not self.closing:
-                # A freshly launched app often has no window for a moment. Re-read instead of
-                # handing the model an empty tree it might mistake for success.
-                for i in range(5):
-                    if not self._weak_state(text):
-                        break
-                    print(f"[mac-cua] get_app_state: window not ready, re-reading ({i + 1}/5)")
-                    await asyncio.sleep(1.2)
-                    text, is_err = await self._raw(name, args)
-                    if is_err:
-                        break
-            print(f"[mac-cua] {name} done")
-            if is_err:
-                return {"error": _clip_ui(text) or f"mac-cua {name} returned an error"}
+            app = args.get("app_name") or self.last_app
+            if args.get("app_name"):
+                self.last_app = args["app_name"]
+            if name == "get_ui_elements":
+                text, bad = await self.read_app(app, int(args.get("window_index") or 1),
+                                                filtered=True)
+                print(f"[mac-use] get_ui_elements {app} done")
+                if bad:
+                    return {"error": _clip_ui(text) or "could not read the app's UI",
+                            "note": "Nothing is confirmed. Try activate_app / open_target, then read again."}
+                return {"status": "ok", "result": _clip_ui(text),
+                        "next_step": "This only READ the app. If the goal is not already visible in this "
+                                     "list, do not talk: act now (click_element, type_text, press_key, "
+                                     "menu_action), then check state_after_action."}
+            if name == "fill_form" and isinstance(args.get("fields"), str):
+                try:
+                    args = dict(args, fields=json.loads(args["fields"]))
+                except ValueError:
+                    return {"error": "fields must be a JSON object string"}
+            text, bad = await self._retry(name, args)
+            print(f"[mac-use] {name} {'FAILED' if bad else 'done'}")
+            if bad:
+                return {"error": _clip_ui(text) or f"mac-use {name} failed",
+                        "note": "The action did NOT happen. Read the app again, fix the target "
+                                "(exact button name or path from the list) and retry."}
             out = {"status": "ok", "result": _clip_ui(text) or "done"}
-            if name == "get_app_state":
-                if self._weak_state(text):
-                    out["warning"] = ("The app has no usable window or UI yet. Nothing is confirmed. "
-                                      "Call get_app_state again, or open_target the app, before saying anything.")
-                else:
-                    out["next_step"] = ("This only READ the app. The task is not done unless the goal is "
-                                        "already visible in this tree. If it is not, do not talk yet: call "
-                                        "click / set_value / type_text / press_key on the right element "
-                                        "now, then check state_after_action.")
-            # After every action, re-read the app so the model sees the real outcome and can verify.
-            if name in MACCUA_ACTIONS and (args.get("app") or args.get("window_id") is not None):
-                await asyncio.sleep(0.7)
-                sargs = {k: args[k] for k in ("app", "window_id") if args.get(k) is not None}
-                after, aerr = await self._raw("get_app_state", sargs)
-                print("[mac-cua] auto get_app_state after " + name)
+            if name in MACUSE_ACTIONS and app and name != "activate_app":
+                await asyncio.sleep(0.8)
+                after, aerr = await self.read_app(app)
+                print(f"[mac-use] auto re-read {app} after {name}")
                 out["state_after_action"] = _clip_ui(after)
                 out["note"] = ("state_after_action is the fresh UI after your action. Check it shows the "
                                "expected change. If the goal is not visible yet, do the next action now "
@@ -863,45 +889,41 @@ ACTION_TOOL = types.Tool(function_declarations=[
 ])
 I = "INTEGER"
 MAC_TOOL = types.Tool(function_declarations=[
-    _fn("list_apps", "MAC-CUA: list running and recently used apps with bundle ids, pids and window_ids. "
-        "window_id is how you target a window in the other mac-cua tools."),
-    _fn("get_app_state", "MAC-CUA: read one app's UI as an accessibility tree (elements with indices, "
-        "roles, labels, values) plus its window info. Always call this first before clicking, typing or "
-        "scrolling in an app, and again after each action. Launches the app if it is not running. Use app "
-        "(name or bundle id) for the first call, then window_id from the latest snapshot.",
-        {"app": types.Schema(type=S), "window_id": types.Schema(type=I)}),
-    _fn("click", "MAC-CUA: click an element by its index from the latest get_app_state, or by x,y pixel "
-        "coordinates in that screenshot's space. Prefer element_index. Background-targeted: never moves "
-        "the user's cursor or changes focus.",
-        {"app": types.Schema(type=S), "window_id": types.Schema(type=I),
-         "element_index": types.Schema(type=S), "x": types.Schema(type=N), "y": types.Schema(type=N),
-         "click_count": types.Schema(type=I),
-         "mouse_button": types.Schema(type=S, enum=["left", "right", "middle"])}),
-    _fn("type_text", "MAC-CUA: type literal text into an app in the background. The target control must "
-        "already have focus unless element_index is given. Prefer set_value for text fields.",
-        {"text": types.Schema(type=S), "app": types.Schema(type=S), "window_id": types.Schema(type=I),
-         "element_index": types.Schema(type=S)}, ["text"]),
-    _fn("press_key", "MAC-CUA: press a key or combo in an app, xdotool syntax: 'Return', 'Tab', 'super+c' "
-        "(super = Cmd), 'super+shift+4'. Sent to the target process in the background.",
-        {"key": types.Schema(type=S), "app": types.Schema(type=S), "window_id": types.Schema(type=I),
-         "element_index": types.Schema(type=S)}, ["key"]),
-    _fn("set_value", "MAC-CUA: set a text field's value directly by element_index from the latest "
-        "get_app_state. More reliable than type_text, needs no focus.",
-        {"element_index": types.Schema(type=S), "value": types.Schema(type=S), "app": types.Schema(type=S),
-         "window_id": types.Schema(type=I)}, ["element_index", "value"]),
-    _fn("scroll", "MAC-CUA: scroll an element (element_index) or a point (x, y) up, down, left or right "
-        "by pages.",
-        {"direction": types.Schema(type=S, enum=["up", "down", "left", "right"]), "app": types.Schema(type=S),
-         "window_id": types.Schema(type=I), "element_index": types.Schema(type=S),
-         "x": types.Schema(type=N), "y": types.Schema(type=N), "pages": types.Schema(type=I)}, ["direction"]),
-    _fn("drag", "MAC-CUA: drag from one point to another in the app's screenshot pixel space.",
-        {"from_x": types.Schema(type=N), "from_y": types.Schema(type=N), "to_x": types.Schema(type=N),
-         "to_y": types.Schema(type=N), "app": types.Schema(type=S), "window_id": types.Schema(type=I)},
-        ["from_x", "from_y", "to_x", "to_y"]),
-    _fn("perform_secondary_action", "MAC-CUA: invoke a non-primary accessibility action on an element "
-        "(from its secondary_actions list in get_app_state), e.g. expand, collapse, zoom.",
-        {"element_index": types.Schema(type=S), "action": types.Schema(type=S), "app": types.Schema(type=S),
-         "window_id": types.Schema(type=I)}, ["element_index", "action"]),
+    _fn("list_windows", "MAC-USE: list every visible app window: process name, window index, title. "
+        "Use the process name as app_name in the other UI tools."),
+    _fn("get_ui_elements", "MAC-USE: read an app's UI as a list of controls (role, name, value). Launches the "
+        "app if it is not running. Call this first, and again whenever you need to see the current state. "
+        "app_name is the process name, e.g. 'Clock', 'Safari', 'System Settings'.",
+        {"app_name": types.Schema(type=S), "window_index": types.Schema(type=I),
+         "max_depth": types.Schema(type=I), "filter_roles": types.Schema(type=S)}, ["app_name"]),
+    _fn("click_element", "MAC-USE: click a control by name. element_description is 'button:Start' style "
+        "(role word, colon, part of the control's name as shown by get_ui_elements), or a full path like "
+        "'button 1 of group 2 of window 1'. Roles: button, checkbox, radio button, tab group, menu item.",
+        {"app_name": types.Schema(type=S), "element_description": types.Schema(type=S)},
+        ["app_name", "element_description"]),
+    _fn("type_text", "MAC-USE: type text into a text field of an app. field_name is the field's name from "
+        "get_ui_elements (leave empty for the focused field).",
+        {"app_name": types.Schema(type=S), "text": types.Schema(type=S), "field_name": types.Schema(type=S)},
+        ["app_name", "text"]),
+    _fn("read_element", "MAC-USE: read the value of one control (text field, label, checkbox).",
+        {"app_name": types.Schema(type=S), "element_description": types.Schema(type=S)},
+        ["app_name", "element_description"]),
+    _fn("activate_app", "MAC-USE: bring an already running app to the front.",
+        {"app_name": types.Schema(type=S)}, ["app_name"]),
+    _fn("press_key", "MAC-USE: press a key or shortcut in the front app. key: 'return', 'tab', 'escape', "
+        "'space', 'delete', arrow names like 'down arrow', 'f1'..'f12', or a character like 'c'. "
+        "modifiers: comma list of command, shift, option, control (e.g. 'command' with key 'c').",
+        {"key": types.Schema(type=S), "modifiers": types.Schema(type=S), "app_name": types.Schema(type=S)},
+        ["key"]),
+    _fn("menu_action", "MAC-USE: click a menu bar item, path separated by ' > ', e.g. 'File > New Note'.",
+        {"app_name": types.Schema(type=S), "menu_path": types.Schema(type=S)}, ["app_name", "menu_path"]),
+    _fn("fill_form", "MAC-USE: fill several named text fields at once. fields is a JSON object mapping "
+        "field name to value, passed as a JSON string like {\"First Name\": \"John\"}.",
+        {"app_name": types.Schema(type=S), "fields": types.Schema(type=S),
+         "window_index": types.Schema(type=I)}, ["app_name", "fields"]),
+    _fn("click_at", "MAC-USE: click at screen x,y in points. Last resort when a control is not in the list.",
+        {"x": types.Schema(type=I), "y": types.Schema(type=I),
+         "click_type": types.Schema(type=S, enum=["single", "double", "right"])}, ["x", "y"]),
 ])
 
 CONFIRM_TOOL = types.Tool(function_declarations=[
@@ -944,18 +966,18 @@ async def main(args):
     if not key:
         sys.exit("Set GEMINI_API_KEY (get one free at https://aistudio.google.com/apikey)")
     client = genai.Client(api_key=key, http_options={"api_version": "v1beta"})
-    maccua = MacCua(MACCUA_DIR)
+    maccua = MacUse()
     mac_ok = False
     if ACTIONS_ON:
-        if not os.path.isdir(MACCUA_DIR) or not shutil.which("uv"):
-            print("[mac-cua] NOT READY (needs uv and ~/.jarvis/mac-cua). Run: bash run.sh. UI tools off.")
-        else:
-            try:
-                await maccua.start()
-                mac_ok = True
-            except Exception as e:
-                print(f"[mac-cua] failed to start: {e}. UI tools off.")
-                await maccua.close()
+        try:
+            import mac_use  # noqa: F401
+            await maccua.start()
+            mac_ok = True
+        except ImportError:
+            print("[mac-use] NOT INSTALLED. Run: bash run.sh. UI tools off.")
+        except Exception as e:
+            print(f"[mac-use] failed to start: {e}. UI tools off.")
+            await maccua.close()
     tools = [VISION_TOOL] + (([ACTION_TOOL, STOP_TOOL] + ([MAC_TOOL] if mac_ok else [])
                               + ([CONFIRM_TOOL] if CONFIRM else [])) if ACTIONS_ON else [])
     if SEARCH:
@@ -1052,18 +1074,18 @@ async def main(args):
                         vision.set_mode(src)
                         print(f"[vision: {src}]")
                         result = {"status": f"vision is now {src}. A frame arrives about every second."}
-                elif ACTIONS_ON and fc.name in MACCUA_TOOLS:
+                elif ACTIONS_ON and fc.name in MACUSE_TOOLS:
                     if not mac_ok:
-                        result = {"error": "mac-cua is not running; tell the user to run: bash run.sh"}
+                        result = {"error": "mac-use is not running; tell the user to run: bash run.sh"}
                     else:
                         try:
                             ui["calls"] += 1
                             ui["last"] = fc.name
-                            if fc.name in MACCUA_ACTIONS:
+                            if fc.name in MACUSE_ACTIONS:
                                 ui["acts"] += 1
                             result = await asyncio.wait_for(maccua.call(fc.name, a), timeout=180)
                         except asyncio.TimeoutError:
-                            result = {"error": "mac-cua tool timed out"}
+                            result = {"error": "mac-use tool timed out"}
                         except Exception as e:
                             result = {"error": str(e)}
                 elif ACTIONS_ON and fc.name in ACTION_NAMES:
@@ -1112,14 +1134,14 @@ async def main(args):
                 return
             said = ui["said"]
             ui["said"] = ""
-            read_only = ui["acts"] == 0 and ui["last"] == "get_app_state"
+            read_only = ui["acts"] == 0 and ui["last"] in MACUSE_OBSERVE
             if not (read_only and (CLAIM_RE.search(said) or not said.strip())):
                 return
             ui["nudges"] += 1
             print(f"[loop-guard] turn ended after only reading the UI; asking Jarvis to continue ({ui['nudges']}/4)")
-            msg = ("SYSTEM CHECK: you only called get_app_state and no action. Do not tell the user it "
+            msg = ("SYSTEM CHECK: you only read the app and took no action. Do not tell the user it "
                    "is done. Compare the latest app state with the user's goal. If the goal is not "
-                   "visible, call get_app_state / click / set_value now and keep going until it is. "
+                   "visible, call click_element / type_text / press_key / menu_action now and keep going until it is. "
                    "If the user only asked you to read or open something and it is shown, answer briefly.")
             try:
                 await session.send_realtime_input(text=msg)
