@@ -73,6 +73,10 @@ def build_system(mac_ok: bool = True) -> str:
         can += (
             "ACTIONS: you control the user's MacBook with tools and just do tasks right away, no "
             "asking permission, then report the result in one short sentence. "
+            "For window layout (left/right/split/maximize/center) use arrange_windows. When the user asks "
+            "for a saved routine, call run_routine; save one with save_routine only when asked. Some "
+            "commands (sudo, disk erase, shutdown, deleting home or system folders) are blocked by the "
+            "program; if a tool says blocked, say so plainly and do not try to work around it. "
         )
         if mac_ok:
             can += (
@@ -234,6 +238,30 @@ RISKY_APPLESCRIPT = re.compile(
     r"|\bdo\s+shell\s+script\b|\bpurchase\b|\bbuy\b|\bsubmit\b|\bpost\b|\bcall\b|\bremove\b|\bmake new outgoing\b",
     re.I,
 )
+# Ideas from atticus-mac (MIT, https://github.com/SaarthurR/atticus-mac): some commands are never run,
+# and every action is written to an ask log you can read afterwards.
+UNSAFE = os.environ.get("JARVIS_UNSAFE") == "1"
+BLOCKED_SHELL = re.compile(
+    r"\bsudo\b|\bsu\s+-|\bdiskutil\s+(erase|zero|secure|partition|apfs\s+delete)|\bdd\b.*\bof=/dev/"
+    r"|\bmkfs|\bnewfs\b|\bshutdown\b|\breboot\b|\bhalt\b|:\(\)\s*\{"
+    r"|\brm\s+(-\w+\s+)*(/|~|\$HOME|/\*|~/\*|\*)(\s|$)|\brm\s+-\w*[rf]\w*\s+(/Users|/System|/Library|/Applications)\b"
+    r"|\b(wget|curl)\b.*\|\s*(ba|z)?sh\b|\bsecurity\s+delete-(generic|internet)-password",
+    re.I,
+)
+LOG_DIR = os.path.join(os.path.expanduser("~"), ".jarvis")
+ACTION_LOG = os.path.join(LOG_DIR, "actions.log")
+ROUTINES_FILE = os.path.join(LOG_DIR, "routines.json")
+
+
+def log_action(kind: str, detail: str, outcome: str = ""):
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(ACTION_LOG, "a") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}\t{kind}\t{outcome}\t{detail[:500]}\n")
+    except Exception:
+        pass
+
+
 YES_RE = re.compile(r"\b(yes|yeah|yep|yup|confirm|confirmed|go ahead|do it|proceed|sure|okay|ok|correct|affirmative)\b", re.I)
 NO_RE = re.compile(r"\b(no|nope|don'?t|do not|cancel|stop|wait|never mind|abort|negative)\b", re.I)
 
@@ -472,6 +500,12 @@ class Actions:
             return {"error": "empty command"}
         timeout = max(1, min(int(timeout or 30), 120))
         argv = ["/bin/zsh", "-c", cmd]
+        if not UNSAFE and BLOCKED_SHELL.search(cmd):
+            log_action("shell", cmd, "BLOCKED")
+            print(f"[blocked: {cmd[:120]}]")
+            return {"error": "blocked: this command is never run (sudo, disk tools, shutdown, deleting home or "
+                             "system folders, piping downloads into a shell). Tell the user plainly and offer a safer way."}
+        log_action("shell", cmd)
         if RISKY_SHELL.search(cmd):
             return self._park(f"I'm about to run this command: {cmd[:200]}.", lambda: self._run(argv, timeout))
         print(f"[shell: {cmd[:120]}]")
@@ -482,11 +516,93 @@ class Actions:
         if not s:
             return {"error": "empty script"}
         argv = ["osascript", "-e", s]
+        if not UNSAFE:
+            m = re.search(r'do shell script\s+"([^"]*)"', s, re.I)
+            if m and BLOCKED_SHELL.search(m.group(1)):
+                log_action("applescript", s, "BLOCKED")
+                return {"error": "blocked: that shell command inside AppleScript is never run."}
+        log_action("applescript", s)
         if RISKY_APPLESCRIPT.search(s):
             return self._park(f"I'm about to run an AppleScript that may send, delete or quit something: {s[:200]}.",
                               lambda: self._run(argv, 30))
         print("[applescript]")
         return self._run(argv, 30)
+
+    # ---- window arrangement (idea from atticus-mac)
+    def arrange_windows(self, layout: str, app_name: str = "", other_app: str = ""):
+        """layout: left, right, top, bottom, maximize, center, or split (app_name left, other_app right)."""
+        layout = (layout or "").lower().strip()
+        if layout not in ("left", "right", "top", "bottom", "maximize", "center", "split"):
+            return {"error": "layout must be left, right, top, bottom, maximize, center or split"}
+        r = self._run(["osascript", "-e", 'tell application "Finder" to get bounds of window of desktop'], 10)
+        try:
+            x0, y0, x1, y1 = [int(v) for v in r["output"].strip().split(",")]
+        except Exception:
+            return {"error": "could not read the screen size", "detail": r}
+        top = y0 + 25  # keep clear of the menu bar
+        W, H = x1 - x0, y1 - top
+        boxes = {
+            "left": (x0, top, x0 + W // 2, y1), "right": (x0 + W // 2, top, x1, y1),
+            "top": (x0, top, x1, top + H // 2), "bottom": (x0, top + H // 2, x1, y1),
+            "maximize": (x0, top, x1, y1),
+            "center": (x0 + W // 6, top + H // 8, x1 - W // 6, y1 - H // 8),
+        }
+
+        def place(app, box):
+            if not app:
+                return {"error": "app_name is required"}
+            a = app.replace('"', "")
+            scr = ('tell application "System Events" to tell process "%s" to set position of window 1 to {%d, %d}\n'
+                   'tell application "System Events" to tell process "%s" to set size of window 1 to {%d, %d}'
+                   % (a, box[0], box[1], a, box[2] - box[0], box[3] - box[1]))
+            return self._run(["osascript", "-e", scr], 15)
+
+        log_action("arrange", f"{layout} {app_name} {other_app}")
+        if layout == "split":
+            r1 = place(app_name, boxes["left"])
+            r2 = place(other_app, boxes["right"])
+            return {"left": r1, "right": r2}
+        return place(app_name, boxes[layout])
+
+    # ---- routines: saved shell steps that replay without the model re-planning (idea from atticus-mac)
+    def _routines(self):
+        try:
+            with open(ROUTINES_FILE) as f:
+                return json.load(f)
+        except Exception:
+            return {}
+
+    def save_routine(self, name: str, steps: str):
+        """steps: shell commands, one per line."""
+        name = (name or "").strip().lower()
+        lines = [l.strip() for l in (steps or "").splitlines() if l.strip()]
+        if not name or not lines:
+            return {"error": "need a name and at least one step"}
+        if not UNSAFE and any(BLOCKED_SHELL.search(l) for l in lines):
+            return {"error": "blocked: a step contains a command that is never run"}
+        data = self._routines()
+        data[name] = lines
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(ROUTINES_FILE, "w") as f:
+            json.dump(data, f, indent=2)
+        log_action("routine-save", name)
+        return {"status": "saved", "name": name, "steps": len(lines)}
+
+    def list_routines(self):
+        return {"routines": {k: len(v) for k, v in self._routines().items()}}
+
+    def run_routine(self, name: str):
+        steps = self._routines().get((name or "").strip().lower())
+        if not steps:
+            return {"error": f"no routine called {name}", "known": list(self._routines())}
+        log_action("routine-run", name)
+        results = []
+        for st in steps:
+            r = self.run_shell(st)  # same safety checks as any shell call
+            results.append({"step": st[:80], "result": r.get("status") or r.get("error")})
+            if "error" in r or r.get("status") == "needs_confirmation":
+                break
+        return {"routine": name, "results": results}
 
     # ---- screenshot, volume, notifications
     def screenshot(self, path: str = ""):
@@ -787,6 +903,8 @@ class MacUse:
         return text, bad or self._weak(text)
 
     async def call(self, name: str, args: dict) -> dict:
+        if name in MACUSE_ACTIONS:
+            log_action("mac-use", f"{name} {json.dumps(args)[:300]}")
         async with self._lock:
             app = args.get("app_name") or self.last_app
             if args.get("app_name"):
@@ -880,6 +998,16 @@ ACTION_TOOL = types.Tool(function_declarations=[
         {"level": types.Schema(type=N), "mute": types.Schema(type=S, enum=["mute", "unmute"])}),
     _fn("notify", "Show a macOS notification.",
         {"message": types.Schema(type=S), "title": types.Schema(type=S)}, ["message"]),
+    _fn("arrange_windows", "Arrange app windows. layout: left, right, top, bottom, maximize, center, or split "
+        "(app_name on the left half, other_app on the right half).",
+        {"layout": types.Schema(type=S), "app_name": types.Schema(type=S), "other_app": types.Schema(type=S)},
+        ["layout", "app_name"]),
+    _fn("save_routine", "Save a named routine of shell commands (one per line) the user wants to repeat, e.g. "
+        "'morning' opens their usual apps. Only when the user asks to save it.",
+        {"name": types.Schema(type=S), "steps": types.Schema(type=S)}, ["name", "steps"]),
+    _fn("run_routine", "Run a saved routine by name. Prefer this over re-planning when the user asks for one.",
+        {"name": types.Schema(type=S)}, ["name"]),
+    _fn("list_routines", "List saved routines."),
     _fn("read_file", "Read a text file.", {"path": types.Schema(type=S)}, ["path"]),
     _fn("list_dir", "List the files in a folder.", {"path": types.Schema(type=S)}, ["path"]),
     _fn("write_file", "Write or append text to a file. Replacing an existing file or writing outside the "
