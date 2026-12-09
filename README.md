@@ -100,6 +100,18 @@ Permissions (System Settings > Privacy & Security), for the app that runs Jarvis
 Accessibility (required for mac-use), Automation (allow Terminal to control System Events when asked),
 plus Screen & System Audio Recording and Microphone. Optional: `brew install cliclick` for coordinate clicks.
 
+## Ideas borrowed from atticus-mac
+
+Credit: these ideas come from [atticus-mac](https://github.com/SaarthurR/atticus-mac) (MIT, by SaarthurR). No code
+was copied; they are small reimplementations. No telemetry was added.
+
+- Hard block list: sudo, disk erase tools, shutdown/reboot, `rm` on home or system folders, and piping a
+  download into a shell are never run, even with confirms off. `JARVIS_UNSAFE=1` turns the block list off.
+- Action log: every shell, AppleScript and mac-use action is appended to `~/.jarvis/actions.log` (blocked ones are marked).
+- `arrange_windows`: "put Safari on the left and Notes on the right", "maximize Chrome", "center Notes".
+- Routines: "save a routine called morning that opens Mail and Calendar", then "run my morning routine".
+  Saved in `~/.jarvis/routines.json`; every step goes through the same safety checks.
+
 ## Options (env vars)
 
 - `JARVIS_MODEL` default `gemini-4-live`. Live model names change, check
@@ -107,6 +119,7 @@ plus Screen & System Audio Recording and Microphone. Optional: `brew install cli
 - `JARVIS_VOICE` default `Kore`.
 - `JARVIS_ACTIONS` `0` turns action mode off.
 - `JARVIS_CONFIRM` `1` asks for a spoken yes before risky actions (default off).
+- `JARVIS_UNSAFE` `1` disables the hard block list (default off).
 - `JARVIS_BROWSER` default `Brave Browser`.
 - `JARVIS_HEADPHONES` `1` full duplex (interruptible), `0` mute mic while speaking. Default: auto-detect.
 
